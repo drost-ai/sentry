@@ -599,12 +599,9 @@ commit `4ef4c67` (tree `324ea6b`), same PostgreSQL profile
 `one-hour-reserve-v1`: 765 sensor records/s and 100 HTTP exchanges/s of
 4096+4096 bytes, 48 GiB dataset cap, 4 CPU / 8 GiB including PostgreSQL,
 1,800 s measured). The only difference is the linker switch that admits
-HTTP exchanges to evidence groups. Runs
-`e11-aged-cost-ordinary-4ef4c67-a` (window 09:42:46 to 10:12:46 UTC by its
-report) and `e11-aged-cost-grouped-4ef4c67-a` (07:47:02 to 08:17:02 UTC),
-under `/var/lib/sentry-eval/qualification/` on the host. One run a side.
-Checksums of their outputs and binaries are in
-`docs/qualification/e11-runs/aged-cost-pair-20261114/`.
+HTTP exchanges to evidence groups. Runs `e11-aged-cost-ordinary-4ef4c67-a` (window 09:42:46 to 10:12:46 UTC by its
+report) and `e11-aged-cost-grouped-4ef4c67-a` (07:47:02 to 08:17:02 UTC)
+ran on the dedicated qualification host, one run per side.
 
 | | Ordinary | Grouped |
 | --- | --- | --- |

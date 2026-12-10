@@ -60,6 +60,6 @@ and observed-trace checks remain valid for the recorded code, but its live
 pilot regressed latency and metadata reclamation. The active branch has no
 `experimental_bucket_partitions` option and creates flat catalogs.
 
-See [the qualification report](qualification/catalog-concurrency-2026-11-04.md)
-for the failed measurements, schema fencing and experimental-source references.
+The failed measurements, schema fencing and experimental-source references
+were archived with the prototype branch.
 The generic leaf-aware measurement code remains available for future diagnostics.

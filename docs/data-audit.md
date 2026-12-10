@@ -84,7 +84,7 @@ Copies have different jobs:
 - Optional profiling/cost traces record diagnostic counters, stacks/allocation statistics and IDs; capture is time-limited, but those exported files have a separate operator-managed lifetime. They are not a raw memory dump.
 - Backup copies the catalog, references and required local payloads. Normal expiry does not edit old backups. PostgreSQL WAL/dead tuples, bbolt freed/high-water pages and host snapshots are separate physical lifetimes.
 
-Encrypted raw bytes are not the entire disk footprint. Safe metadata, many indexes, repeated histories and physical database amplification matter. In the **older synthetic snapshot** `fv-custody-before-20261106a` (`48765d5`,2.15GB logical key/value bytes), journal accounted for30.4%, encrypted envelopes22.1%, sensor views14.8% and record metadata10.3%. These are neither production proportions nor an “unnecessary data” percentage; they exclude different physical/index/WAL costs. The [original measurement](qualification/concurrency-runs/storage-bucket-consumer-review.json) remains available.
+Encrypted raw bytes are not the entire disk footprint. Safe metadata, many indexes, repeated histories and physical database amplification matter. In the **older synthetic snapshot** `fv-custody-before-20261106a` (`48765d5`,2.15GB logical key/value bytes), journal accounted for30.4%, encrypted envelopes22.1%, sensor views14.8% and record metadata10.3%. These are neither production proportions nor an “unnecessary data” percentage; they exclude different physical/index/WAL costs.
 
 ## 4. Confirmed findings
 

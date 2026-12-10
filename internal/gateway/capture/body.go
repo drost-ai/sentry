@@ -70,6 +70,49 @@ func newBodyTap(src io.ReadCloser, tee io.Writer, declared int64, rc *http.Respo
 	return &bodyTap{src: src, tee: tee, declared: declared, rc: rc, idle: idle, chunks: make(chan chunk, 1), stop: make(chan struct{}), pumpDone: make(chan struct{})}
 }
 
+// deferredTee buffers inspected body bytes in memory in hit_only capture mode
+// until the middleware knows whether the request matched a policy or detector.
+// Drop discards the buffer and turns future writes into no-ops; Attach flushes
+// the buffered bytes into the real spool writer and forwards future writes
+// directly without dropping or reordering a byte.
+type deferredTee struct {
+	mu      sync.Mutex
+	buf     []byte
+	target  io.Writer
+	dropped bool
+}
+
+func (d *deferredTee) Write(p []byte) (int, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.dropped {
+		return len(p), nil
+	}
+	if d.target != nil {
+		return d.target.Write(p)
+	}
+	d.buf = append(d.buf, p...)
+	return len(p), nil
+}
+
+func (d *deferredTee) Attach(w io.Writer) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.target = w
+	if len(d.buf) > 0 && w != nil {
+		_, _ = w.Write(d.buf)
+		d.buf = nil
+	}
+}
+
+func (d *deferredTee) Drop() {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.dropped = true
+	d.buf = nil
+	d.target = nil
+}
+
 // armDeadline sets the read deadline for the next client read: the idle
 // limit, or the drain deadline if that is sooner.
 func (t *bodyTap) armDeadline() {

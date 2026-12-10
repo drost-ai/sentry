@@ -162,7 +162,7 @@ func PredicateHandles(p *contract.RequestPredicate) []string {
 		return nil
 	}
 	var out []string
-	if p.Route != nil {
+	if p.Route != nil && p.Route.PathHandle != "" {
 		out = append(out, p.Route.PathHandle)
 	}
 	for _, fields := range [][]contract.FieldCondition{p.Query, p.Headers} {

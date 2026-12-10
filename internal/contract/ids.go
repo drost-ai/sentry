@@ -31,21 +31,22 @@ const EpochPattern = `^[0-9a-z]{16,32}$`
 // 26 lowercase base32 characters of 128 random bits (or of a SHA-256 prefix
 // for deterministic identities).
 const (
-	EvidenceIDPattern    = `^ev1_[0-9a-f]{32}$`
-	PrincipalIDPattern   = `^pr_[a-z2-7]{26}$`
-	GrantIDPattern       = `^gr_[a-z2-7]{26}$`
-	ActionIDPattern      = `^ac_[a-z2-7]{26}$`
-	PolicyIDPattern      = `^po_[a-z2-7]{26}$`
-	PreviewIDPattern     = `^ip_[a-z2-7]{26}$`
-	AssessmentIDPattern  = `^as_[a-z2-7]{26}$`
-	InvestigationPattern = `^iv_[a-z2-7]{26}$`
-	IncidentIDPattern    = `^in_[a-z2-7]{26}$`
-	ProbeIDPattern       = `^pb_[a-z2-7]{26}$`
-	BlobIDPattern        = `^bl_[a-z2-7]{26}$`
-	HandlePattern        = `^mh_[a-z2-7]{26}$`
-	EventIDPattern       = `^je_[0-9a-f]{16}$`
-	RequestIDPattern     = `^rq_[a-z2-7]{26}$`
-	RestorationIDPattern = `^er_[a-z2-7]{26}$`
+	EvidenceIDPattern      = `^ev1_[0-9a-f]{32}$`
+	PrincipalIDPattern     = `^pr_[a-z2-7]{26}$`
+	GrantIDPattern         = `^gr_[a-z2-7]{26}$`
+	ActionIDPattern        = `^ac_[a-z2-7]{26}$`
+	DetectionRuleIDPattern = `^dr_[a-z2-7]{26}$`
+	PolicyIDPattern        = `^po_[a-z2-7]{26}$`
+	PreviewIDPattern       = `^ip_[a-z2-7]{26}$`
+	AssessmentIDPattern    = `^as_[a-z2-7]{26}$`
+	InvestigationPattern   = `^iv_[a-z2-7]{26}$`
+	IncidentIDPattern      = `^in_[a-z2-7]{26}$`
+	ProbeIDPattern         = `^pb_[a-z2-7]{26}$`
+	BlobIDPattern          = `^bl_[a-z2-7]{26}$`
+	HandlePattern          = `^mh_[a-z2-7]{26}$`
+	EventIDPattern         = `^je_[0-9a-f]{16}$`
+	RequestIDPattern       = `^rq_[a-z2-7]{26}$`
+	RestorationIDPattern   = `^er_[a-z2-7]{26}$`
 	// E03 custody identifiers.
 	CatalogIDPattern      = `^ct_[a-z2-7]{26}$`
 	SegmentIDPattern      = `^sg_[a-z2-7]{26}$`
@@ -69,6 +70,7 @@ var (
 		"pr": regexp.MustCompile(PrincipalIDPattern),
 		"gr": regexp.MustCompile(GrantIDPattern),
 		"ac": regexp.MustCompile(ActionIDPattern),
+		"dr": regexp.MustCompile(DetectionRuleIDPattern),
 		"po": regexp.MustCompile(PolicyIDPattern),
 		"ip": regexp.MustCompile(PreviewIDPattern),
 		"as": regexp.MustCompile(AssessmentIDPattern),

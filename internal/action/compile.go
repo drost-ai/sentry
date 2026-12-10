@@ -57,6 +57,8 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 				return m, contract.Errorf(contract.ErrPolicyInvalid, "route_id %q is not an approved route for this target", p.Route.RouteID)
 			}
 			m.Path = &contract.PathMatch{Op: route.Op, Value: route.Path}
+		case p.Route.Path != nil:
+			m.Path = &contract.PathMatch{Op: p.Route.Path.Op, Value: p.Route.Path.Value}
 		default:
 			r, found, err := features.Resolve(tx, cfg.Target, p.Route.PathHandle)
 			if err != nil {
@@ -92,11 +94,15 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 			return m, err
 		}
 	}
-	if m.Headers, err = compileConditions(tx, cfg.Target, p.Headers, features.KindHeaderValue); err != nil {
+	var extH, extQ bool
+	if m.Headers, extH, err = compileConditions(tx, cfg.Target, p.Headers, features.KindHeaderValue); err != nil {
 		return m, err
 	}
-	if m.Query, err = compileConditions(tx, cfg.Target, p.Query, features.KindQueryValue); err != nil {
+	if m.Query, extQ, err = compileConditions(tx, cfg.Target, p.Query, features.KindQueryValue); err != nil {
 		return m, err
+	}
+	if extH || extQ {
+		m.Language = contract.PolicyLanguageV2
 	}
 	if err := m.Validate(); err != nil {
 		return m, contract.Errorf(contract.ErrPolicyInvalid, "%s", err.Error())
@@ -104,36 +110,43 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 	return m, nil
 }
 
-func compileConditions(tx *store.Tx, target string, conds []contract.FieldCondition, handleKind string) ([]contract.CompiledCondition, error) {
+func compileConditions(tx *store.Tx, target string, conds []contract.FieldCondition, handleKind string) ([]contract.CompiledCondition, bool, error) {
 	var out []contract.CompiledCondition
+	extended := false
 	for _, c := range conds {
 		name := c.Name
 		if handleKind == features.KindHeaderValue {
 			name = strings.ToLower(name)
 		}
 		cc := contract.CompiledCondition{Name: name, Op: "present"}
-		if c.Op == "equals" {
+		switch c.Op {
+		case "equals":
 			value := c.Value
 			if c.ValueHandle != "" {
 				r, found, err := features.Resolve(tx, target, c.ValueHandle)
 				if err != nil {
-					return nil, err
+					return nil, false, err
 				}
 				if !found {
-					return nil, contract.Errorf(contract.ErrPolicyInvalid, "value_handle is not known for this target")
+					return nil, false, contract.Errorf(contract.ErrPolicyInvalid, "value_handle is not known for this target")
 				}
 				if r.Kind != handleKind || r.Name != name {
-					return nil, contract.Errorf(contract.ErrPolicyInvalid, "value_handle belongs to a different field")
+					return nil, false, contract.Errorf(contract.ErrPolicyInvalid, "value_handle belongs to a different field")
 				}
 				value = r.Value
 			}
 			cc.Op = "equals_digest"
 			cc.Salt = newSalt()
 			cc.Digest = policy.Digest(cc.Salt, value)
+		case "contains", "regex":
+			cc.Op = c.Op
+			cc.Value = c.Value
+			cc.CaseInsensitive = c.CaseInsensitive
+			extended = true
 		}
 		out = append(out, cc)
 	}
-	return out, nil
+	return out, extended, nil
 }
 
 // compileBody checks a body clause against the target's inspection bounds

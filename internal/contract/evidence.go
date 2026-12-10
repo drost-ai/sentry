@@ -367,13 +367,14 @@ type Upgrade struct {
 
 // PolicyDecision is the gateway's local policy evaluation for one request.
 type PolicyDecision struct {
-	PolicySetRevision uint64        `json:"policy_set_revision"`
-	Evaluated         bool          `json:"evaluated"`
-	Matches           []PolicyMatch `json:"matches,omitempty" schema:"maxItems=64"`
-	Disposition       string        `json:"disposition" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error|protocol_refused|probe_rejected|origin_rejected"`
-	Canonicalization  string        `json:"canonicalization" schema:"enum=drost.sentry.http-canon.v1"`
-	PathDeterminate   bool          `json:"path_determinate"`
-	QueryDeterminate  bool          `json:"query_determinate"`
+	PolicySetRevision uint64           `json:"policy_set_revision"`
+	Evaluated         bool             `json:"evaluated"`
+	Matches           []PolicyMatch    `json:"matches,omitempty" schema:"maxItems=64"`
+	Detections        []DetectionMatch `json:"detections,omitempty" schema:"maxItems=64"`
+	Disposition       string           `json:"disposition" schema:"enum=forwarded|denied|verification_probe|capture_unavailable_rejected|upstream_error|protocol_refused|probe_rejected|origin_rejected"`
+	Canonicalization  string           `json:"canonicalization" schema:"enum=drost.sentry.http-canon.v1"`
+	PathDeterminate   bool             `json:"path_determinate"`
+	QueryDeterminate  bool             `json:"query_determinate"`
 	// Inspection (v2) records pre-forward body inspection, when a body
 	// policy required it.
 	Inspection *BodyInspection `json:"body_inspection,omitempty"`
@@ -438,7 +439,7 @@ type CaptureGap struct {
 
 // CapturePolicyRef identifies the capture configuration in force.
 type CapturePolicyRef struct {
-	Profile       string `json:"profile" schema:"enum=semantic_full"`
+	Profile       string `json:"profile" schema:"enum=semantic_full|hit_only"`
 	FailurePolicy string `json:"failure_policy" schema:"enum=availability_preferred|evidence_required"`
 	Digest        string `json:"digest" schema:"pattern=^[0-9a-f]{64}$"`
 }

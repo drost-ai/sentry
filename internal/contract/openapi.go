@@ -62,14 +62,17 @@ var PublishedSchemas = map[string]any{
 	"preservation-job.v1.schema.json":       PreservationJob{},
 	"backup-manifest.v1.schema.json":        BackupManifest{},
 	// E05 sensor evidence.
-	"sensor-record.v1.schema.json":        SensorRecord{},
-	"sensor-batch.v1.schema.json":         SensorBatch{},
-	"sensor-observation.v2.schema.json":   SensorObservation{},
-	"sensor-raw-evidence.v1.schema.json":  SensorRawEvidence{},
-	"sensor-source.v1.schema.json":        SensorSource{},
-	"sensor-coverage.v1.schema.json":      SensorCoverage{},
-	"sensor-enrollment.v1.schema.json":    SensorEnrollment{},
-	"sensor-enroll-result.v1.schema.json": SensorEnrollResult{},
+	"sensor-record.v1.schema.json":          SensorRecord{},
+	"sensor-batch.v1.schema.json":           SensorBatch{},
+	"sensor-observation.v2.schema.json":     SensorObservation{},
+	"sensor-raw-evidence.v1.schema.json":    SensorRawEvidence{},
+	"sensor-source.v1.schema.json":          SensorSource{},
+	"sensor-coverage.v1.schema.json":        SensorCoverage{},
+	"sensor-enrollment.v1.schema.json":      SensorEnrollment{},
+	"sensor-enroll-result.v1.schema.json":   SensorEnrollResult{},
+	"detection-rule-request.v1.schema.json": DetectionRuleRequest{},
+	"detection-rule.v1.schema.json":         DetectionRule{},
+	"route-shapes.v1.schema.json":           RouteShapeSnapshot{},
 }
 
 // StandaloneSchema returns the published schema document for a file name.
@@ -84,6 +87,7 @@ var pathParamSchemas = map[string]schema.Schema{
 	"assessment_id":    {"type": "string", "pattern": AssessmentIDPattern},
 	"investigation_id": {"type": "string", "pattern": InvestigationPattern},
 	"action_id":        {"type": "string", "pattern": ActionIDPattern},
+	"rule_id":          {"type": "string", "pattern": DetectionRuleIDPattern},
 	"principal_id":     {"type": "string", "pattern": PrincipalIDPattern},
 	"grant_id":         {"type": "string", "pattern": GrantIDPattern},
 	"target":           {"type": "string", "pattern": NamePattern},

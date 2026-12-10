@@ -810,6 +810,8 @@ func describe(a contract.Action, target string) (title, scope string) {
 	if p.Route != nil {
 		if p.Route.RouteID != "" {
 			scope = "Route " + p.Route.RouteID + " on " + target
+		} else if p.Route.Path != nil {
+			scope = "Path " + p.Route.Path.Value + " on " + target
 		} else {
 			scope = "One exact path on " + target
 		}

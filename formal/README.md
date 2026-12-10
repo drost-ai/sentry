@@ -118,7 +118,7 @@ must close them before claiming broader scope.
 
 ## Evidence
 
-[Current protocol run](catalog/runs/protocol-fingerprints/results.json) passes all 41
+The current protocol run passes all 41
 cases, including the five separately checked proofs (397 obligations),
 finite models, deliberately broken guards and reachability witnesses.
 The two-sequence replay model checks 259,090 states; the restore model checks
@@ -138,7 +138,7 @@ not claimed. `--suite models` runs all finite cases without proof tooling.
 
 ## Earlier evidence
 
-[Core/lane run](catalog/runs/core-lanes-1/results.json) records all19 cases:
+The core/lane run records all 19 cases:
 finite models, eight deliberately broken configurations, four reachability
 witnesses and the separately checked proof modules. Raw synthetic model
 traces are retained beside it, with machine paths normalized and both raw
@@ -173,12 +173,11 @@ coverage of the declared cases and follows each observation through
 `ReplayHistory`; a mismatched result/state blocks the trace. Both bbolt and
 three-lane PostgreSQL traces consume all 38 steps (39 model states). Deliberately
 changing an observed record produces the required deadlock counterexample.
-This is finite trace conformance, not a proof of every Go execution. The
-[checked traces](traces/runs/) retain inputs, generated models and results.
+This is finite trace conformance, not a proof of every Go execution. Checked trace fixtures live under [traces/fixtures/](traces/fixtures/).
 
 ## Bounded settlement receipts
 
-The [initial bounded-protocol run](catalog/runs/bounded-protocol/results.json) passed49
+The initial bounded-protocol run passed 49
 cases and428 proof obligations. `BoundedSettlement` adds31 obligations for the
 [latest-receipt protocol](../docs/bounded-settlement-protocol.md): a
 canonical key names its prefix, unknown closed prefixes cannot be accepted,
@@ -275,9 +274,8 @@ wall-clock deadline proof or general Go refinement claim.
 A model counterexample exposed a real deferred revisit advancing past an earlier
 arrival; the retained Go regression reproduced it before correction. Seven
 unsafe implementation variants fail intended assertions on both catalogs.
-[The implementation contract and mapping](../docs/indexed-archive-work.md) and
-[qualification](../docs/qualification/concurrency-runs/indexed-work-checks.json)
-retain the actual scope and earlier failures.
+[The implementation contract and mapping](../docs/indexed-archive-work.md)
+retains the actual scope and earlier failures.
 
 ## Proof tool replacement, 2026-11-06
 
@@ -301,7 +299,6 @@ proof scope and trusted-backend limitations remain unchanged. The full combined
 suite passes 142 cases with the final lock: 23 models, 79 unsafe variants, 27 reachability
 witnesses and 13 proof modules / 861 obligations. The indexed scheduler has no new
 inductive theorem merely because the earlier proofs replay.
-[Replay evidence](../docs/qualification/concurrency-runs/formal-tool-replay-20261106.json).
 
 
 ## Shared-member relocation
@@ -316,8 +313,7 @@ explicit publication, current-job/owner and immutable-content assumptions.
 The positive two-record configuration explores 2,265 states. Seven unsafe
 variants and two witnesses cover partial expiry with a protected survivor and
 an old reader after rebinding. The full replay passes 153 cases and 932 proof
-obligations. Initial incomplete inductive invariants and failed proof attempts
-are retained in [the evidence](../docs/qualification/concurrency-runs/shared-relocation-formal.json).
+obligations.
 This is not a Go/filesystem refinement, arbitrary simultaneous-mover theorem,
 space bound or unconditional progress/deadline proof. Production integration
 and its domain revision checks need separate implementation qualification.

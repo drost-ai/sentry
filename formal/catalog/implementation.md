@@ -88,8 +88,8 @@ still conflict and abort/retry as required. The helper runs as the invoker,
 with table privileges checked and its planner preference scoped to the call.
 The independent-counter negative control reproduces the old false conflict;
 shared-counter, privilege, caller-setting restoration and predecessor tests
-pass. The current helper's [38-step observed trace](../traces/runs/postgresql-counter-helper/results.json)
-matches 39 model states, and an [altered observation](../traces/runs/postgresql-counter-negative/results.json)
+pass. The current helper's 38-step observed trace
+matches 39 model states, and an altered observation
 is rejected. This remains a finite trace check, not a PostgreSQL planner proof.
 
 ## Speculative body-feature preparation

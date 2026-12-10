@@ -69,6 +69,10 @@
             "format": "date-time",
             "type": "string"
           },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
           "format": {
             "enum": [
               "drost.sentry.action.v1"
@@ -92,6 +96,10 @@
               "unknown_waived",
               "not_charged"
             ],
+            "type": "string"
+          },
+          "loop_run_id": {
+            "maxLength": 128,
             "type": "string"
           },
           "mode": {
@@ -374,6 +382,10 @@
           "exemption": {
             "$ref": "#/components/schemas/ExemptionSpec"
           },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
           "format": {
             "enum": [
               "drost.sentry.action-request.v1",
@@ -391,6 +403,10 @@
           },
           "idempotency_key": {
             "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+            "type": "string"
+          },
+          "loop_run_id": {
+            "maxLength": 128,
             "type": "string"
           },
           "mode": {
@@ -2037,7 +2053,7 @@
             "items": {
               "type": "string"
             },
-            "maxItems": 32,
+            "maxItems": 48,
             "type": "array"
           }
         },
@@ -2156,7 +2172,8 @@
           },
           "profile": {
             "enum": [
-              "semantic_full"
+              "semantic_full",
+              "hit_only"
             ],
             "type": "string"
           }
@@ -2250,8 +2267,11 @@
               "type": "string"
             },
             "maxItems": 32,
-            "minItems": 1,
             "type": "array"
+          },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
           },
           "incident_id": {
             "pattern": "^in_[a-z2-7]{26}$",
@@ -2260,11 +2280,12 @@
           "incident_revision": {
             "minimum": 1,
             "type": "integer"
+          },
+          "proof_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
           }
         },
-        "required": [
-          "evidence_ids"
-        ],
         "type": "object"
       },
       "ClientIdentity": {
@@ -2415,6 +2436,9 @@
       "CompiledCondition": {
         "additionalProperties": false,
         "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
           "digest": {
             "pattern": "^[0-9a-f]{64}$",
             "type": "string"
@@ -2426,18 +2450,75 @@
           "op": {
             "enum": [
               "present",
-              "equals_digest"
+              "equals_digest",
+              "contains",
+              "regex"
             ],
             "type": "string"
           },
           "salt": {
             "pattern": "^[0-9a-f]{32}$",
             "type": "string"
+          },
+          "value": {
+            "maxLength": 256,
+            "type": "string"
           }
         },
         "required": [
           "name",
           "op"
+        ],
+        "type": "object"
+      },
+      "CompiledDetectionRule": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "enum": [
+              "reconnaissance",
+              "attempt",
+              "consequence"
+            ],
+            "type": "string"
+          },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "match": {
+            "$ref": "#/components/schemas/CompiledMatch"
+          },
+          "rule_id": {
+            "pattern": "^dr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "rule_name": {
+            "pattern": "^[a-z][a-z0-9_.]{1,55}$",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "class",
+          "match",
+          "rule_id",
+          "rule_name",
+          "severity",
+          "target"
         ],
         "type": "object"
       },
@@ -3189,6 +3270,273 @@
         ],
         "type": "object"
       },
+      "DetectionMatch": {
+        "additionalProperties": false,
+        "properties": {
+          "class": {
+            "enum": [
+              "reconnaissance",
+              "attempt",
+              "consequence"
+            ],
+            "type": "string"
+          },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "indeterminate": {
+            "type": "boolean"
+          },
+          "rule_id": {
+            "pattern": "^dr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "rule_name": {
+            "pattern": "^[a-z][a-z0-9_.]{1,55}$",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "class",
+          "indeterminate",
+          "rule_id",
+          "rule_name",
+          "severity"
+        ],
+        "type": "object"
+      },
+      "DetectionRule": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "maxLength": 64,
+            "type": "string"
+          },
+          "agent_version": {
+            "maxLength": 32,
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "reconnaissance",
+              "attempt",
+              "consequence"
+            ],
+            "type": "string"
+          },
+          "created_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.detection-rule.v1"
+            ],
+            "type": "string"
+          },
+          "grant_id": {
+            "pattern": "^gr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "grant_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "owner": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "predicate": {
+            "$ref": "#/components/schemas/RequestPredicate"
+          },
+          "proof_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1024,
+            "type": "string"
+          },
+          "revoke_reason": {
+            "maxLength": 256,
+            "type": "string"
+          },
+          "revoked_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "revoked_by": {
+            "pattern": "^pr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "rule_id": {
+            "pattern": "^dr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "rule_name": {
+            "pattern": "^[a-z][a-z0-9_.]{1,55}$",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "type": "string"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "revoked"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_name",
+          "agent_version",
+          "class",
+          "created_at",
+          "format",
+          "grant_id",
+          "grant_revision",
+          "owner",
+          "predicate",
+          "reason",
+          "rule_id",
+          "rule_name",
+          "severity",
+          "status",
+          "target"
+        ],
+        "type": "object"
+      },
+      "DetectionRuleList": {
+        "additionalProperties": false,
+        "properties": {
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionRule"
+            },
+            "maxItems": 200,
+            "type": "array"
+          }
+        },
+        "required": [
+          "rules"
+        ],
+        "type": "object"
+      },
+      "DetectionRuleRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "agent_name": {
+            "pattern": "^[A-Za-z0-9._ -]{1,64}$",
+            "type": "string"
+          },
+          "agent_version": {
+            "pattern": "^[A-Za-z0-9._+-]{1,32}$",
+            "type": "string"
+          },
+          "class": {
+            "enum": [
+              "reconnaissance",
+              "attempt",
+              "consequence"
+            ],
+            "type": "string"
+          },
+          "external_finding_id": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "format": {
+            "enum": [
+              "drost.sentry.detection-rule-request.v1"
+            ],
+            "type": "string"
+          },
+          "grant_id": {
+            "pattern": "^gr_[a-z2-7]{26}$",
+            "type": "string"
+          },
+          "grant_revision": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "idempotency_key": {
+            "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+            "type": "string"
+          },
+          "predicate": {
+            "$ref": "#/components/schemas/RequestPredicate"
+          },
+          "proof_digest": {
+            "pattern": "^[0-9a-f]{64}$",
+            "type": "string"
+          },
+          "reason": {
+            "maxLength": 1024,
+            "minLength": 1,
+            "type": "string"
+          },
+          "rule_name": {
+            "pattern": "^[a-z][a-z0-9_.]{1,55}$",
+            "type": "string"
+          },
+          "severity": {
+            "enum": [
+              "info",
+              "low",
+              "medium",
+              "high",
+              "critical"
+            ],
+            "type": "string"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "agent_name",
+          "agent_version",
+          "class",
+          "format",
+          "grant_id",
+          "grant_revision",
+          "idempotency_key",
+          "predicate",
+          "reason",
+          "rule_name",
+          "severity",
+          "target"
+        ],
+        "type": "object"
+      },
       "Durability": {
         "additionalProperties": false,
         "properties": {
@@ -3764,6 +4112,9 @@
       "FieldCondition": {
         "additionalProperties": false,
         "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
           "name": {
             "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$",
             "type": "string"
@@ -3771,7 +4122,9 @@
           "op": {
             "enum": [
               "present",
-              "equals"
+              "equals",
+              "contains",
+              "regex"
             ],
             "type": "string"
           },
@@ -4245,7 +4598,7 @@
               "pattern": "^[a-z][a-z._]{2,63}$",
               "type": "string"
             },
-            "maxItems": 8,
+            "maxItems": 12,
             "type": "array"
           },
           "constraints": {
@@ -4440,7 +4793,7 @@
               "pattern": "^[a-z][a-z._]{2,63}$",
               "type": "string"
             },
-            "maxItems": 8,
+            "maxItems": 12,
             "type": "array"
           },
           "constraints": {
@@ -7132,6 +7485,13 @@
             ],
             "type": "string"
           },
+          "detections": {
+            "items": {
+              "$ref": "#/components/schemas/DetectionMatch"
+            },
+            "maxItems": 64,
+            "type": "array"
+          },
           "disposition": {
             "enum": [
               "forwarded",
@@ -7232,6 +7592,13 @@
       "PolicySet": {
         "additionalProperties": false,
         "properties": {
+          "detection_rules": {
+            "items": {
+              "$ref": "#/components/schemas/CompiledDetectionRule"
+            },
+            "maxItems": 256,
+            "type": "array"
+          },
           "format": {
             "enum": [
               "drost.sentry.policy-set.v1"
@@ -9247,6 +9614,9 @@
       "RouteSelector": {
         "additionalProperties": false,
         "properties": {
+          "path": {
+            "$ref": "#/components/schemas/PathMatch"
+          },
           "path_handle": {
             "pattern": "^mh_[a-z2-7]{26}$",
             "type": "string"
@@ -9256,6 +9626,97 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "RouteShapeEntry": {
+        "additionalProperties": false,
+        "properties": {
+          "canonical_path": {
+            "maxLength": 512,
+            "minLength": 1,
+            "type": "string"
+          },
+          "content_types": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 16,
+            "type": "array"
+          },
+          "last_seen_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "method": {
+            "pattern": "^[A-Z!#$%&'*+.^_|~0-9-]{1,16}$",
+            "type": "string"
+          },
+          "query_keys": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 32,
+            "type": "array"
+          },
+          "status_2xx": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status_4xx": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "status_5xx": {
+            "minimum": 0,
+            "type": "integer"
+          },
+          "total_seen": {
+            "minimum": 1,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "canonical_path",
+          "last_seen_at",
+          "method",
+          "status_2xx",
+          "status_4xx",
+          "status_5xx",
+          "total_seen"
+        ],
+        "type": "object"
+      },
+      "RouteShapeSnapshot": {
+        "additionalProperties": false,
+        "properties": {
+          "format": {
+            "enum": [
+              "drost.sentry.route-shapes.v1"
+            ],
+            "type": "string"
+          },
+          "routes": {
+            "items": {
+              "$ref": "#/components/schemas/RouteShapeEntry"
+            },
+            "maxItems": 128,
+            "type": "array"
+          },
+          "target": {
+            "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+            "type": "string"
+          },
+          "updated_at": {
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "required": [
+          "format",
+          "routes",
+          "target",
+          "updated_at"
+        ],
         "type": "object"
       },
       "SegmentRef": {
@@ -17106,6 +17567,451 @@
         ]
       }
     },
+    "/v1/detection-rules": {
+      "get": {
+        "operationId": "listDetectionRules",
+        "parameters": [
+          {
+            "description": "Target in scope",
+            "in": "query",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Filter by status (active or revoked)",
+            "in": "query",
+            "name": "status",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "1-200",
+            "in": "query",
+            "name": "limit",
+            "required": false,
+            "schema": {
+              "type": "integer"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectionRuleList"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "query_too_large"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Custom detection rules on a target in scope",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      },
+      "post": {
+        "operationId": "createDetectionRule",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DetectionRuleRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectionRule"
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "policy_invalid",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "capability_not_granted",
+              "forbidden_role",
+              "grant_expired",
+              "grant_mismatch",
+              "grant_revoked",
+              "grant_scope_violation",
+              "no_grant",
+              "target_out_of_scope"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "idempotency_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unprocessable Entity",
+            "x-error-codes": [
+              "predicate_unsupported"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          },
+          "501": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Implemented",
+            "x-error-codes": [
+              "capability_unavailable"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Install a grant-authorized target-scoped custom detection rule",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "defender"
+        ]
+      }
+    },
+    "/v1/detection-rules/{rule_id}/revoke": {
+      "post": {
+        "operationId": "revokeDetectionRule",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "rule_id",
+            "required": true,
+            "schema": {
+              "pattern": "^dr_[a-z2-7]{26}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RevokeRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DetectionRule"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "no_grant",
+              "ownership_conflict"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Conflict",
+            "x-error-codes": [
+              "action_state_conflict"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Revoke an owned custom detection rule (or another owner's with action.release_others)",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "defender"
+        ]
+      }
+    },
     "/v1/events": {
       "get": {
         "operationId": "readEvents",
@@ -23062,6 +23968,255 @@
         "x-sentry-roles": [
           "reader",
           "defender"
+        ]
+      }
+    },
+    "/v1/targets/{target}/route-shapes": {
+      "get": {
+        "operationId": "getRouteShapes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteShapeSnapshot"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Latest sanitized in-memory route metadata shapes for a target in scope",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "reader",
+          "defender"
+        ]
+      },
+      "post": {
+        "operationId": "reportRouteShapes",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RouteShapeSnapshot"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RouteShapeSnapshot"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Bad Request",
+            "x-error-codes": [
+              "invalid_request",
+              "schema_violation"
+            ]
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unauthorized",
+            "x-error-codes": [
+              "unauthenticated"
+            ]
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Forbidden",
+            "x-error-codes": [
+              "forbidden_role",
+              "target_out_of_scope"
+            ]
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Not Found",
+            "x-error-codes": [
+              "not_found"
+            ]
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Request Entity Too Large",
+            "x-error-codes": [
+              "payload_too_large"
+            ]
+          },
+          "415": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Unsupported Media Type",
+            "x-error-codes": [
+              "unsupported_media_type"
+            ]
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            },
+            "description": "Internal Server Error",
+            "x-error-codes": [
+              "internal_error"
+            ]
+          }
+        },
+        "security": [
+          {
+            "bearerToken": []
+          }
+        ],
+        "summary": "Report bounded sanitized in-memory route metadata shapes observed by a gateway",
+        "tags": [
+          "public"
+        ],
+        "x-sentry-roles": [
+          "executor",
+          "producer"
         ]
       }
     },

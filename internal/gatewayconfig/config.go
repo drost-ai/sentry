@@ -23,6 +23,15 @@ import (
 // ActivationObserving forwards with aggregate sizing observation only.
 const ActivationObserving = "observing"
 
+// Capture modes for active gateways. Empty or "full" captures every HTTP
+// transaction to the spool; "hit_only" (Shield Mode) evaluates policies,
+// custom detection rules and built-in attack detectors in memory and spools
+// only matched requests, probes and refusals.
+const (
+	CaptureModeFull    = "full"
+	CaptureModeHitOnly = "hit_only"
+)
+
 type TLSConfig = tlsfiles.Config
 
 // Gateway configuration formats. v1 (E01) has one direct listener given by
@@ -49,6 +58,7 @@ type Config struct {
 	ExecutorTokenFile    string     `json:"executor_token_file,omitempty"`
 	ProbeKeyFile         string     `json:"probe_key_file,omitempty"`
 	CaptureFailurePolicy string     `json:"capture_failure_policy"`
+	CaptureMode          string     `json:"capture_mode,omitempty"`
 	TLS                  *TLSConfig `json:"tls,omitempty"`
 	TrustedProxies       []string   `json:"trusted_proxies,omitempty"`
 	AllowNonLoopback     bool       `json:"allow_non_loopback_listen,omitempty"`
@@ -294,6 +304,15 @@ func (c *Config) Validate() error {
 	case contract.CaptureAvailabilityPreferred, contract.CaptureEvidenceRequired:
 	default:
 		return errors.New("capture_failure_policy must be availability_preferred or evidence_required")
+	}
+	switch c.CaptureMode {
+	case "", CaptureModeFull:
+	case CaptureModeHitOnly:
+		if c.CaptureFailurePolicy != contract.CaptureAvailabilityPreferred {
+			return errors.New("capture_mode hit_only requires availability_preferred")
+		}
+	default:
+		return errors.New("capture_mode must be full or hit_only")
 	}
 	if err := c.ValidateObservation(); err != nil {
 		return err

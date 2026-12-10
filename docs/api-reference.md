@@ -51,6 +51,11 @@ Generated from `internal/contract`; do not edit by hand. Semantics are described
 | GET | `/v1/actions/{action_id}/events` | reader, defender | 200 | Append-only ledger of an action |
 | POST | `/v1/actions/{action_id}/revoke` | defender | 200 | Release an owned control (or another owner's with action.release_others) |
 | POST | `/v1/actions/{action_id}/verify` | defender | 200 | Run a fresh independent verification probe for an applied action |
+| POST | `/v1/detection-rules` | defender | 201 | Install a grant-authorized target-scoped custom detection rule |
+| GET | `/v1/detection-rules` | reader, defender | 200 | Custom detection rules on a target in scope |
+| POST | `/v1/detection-rules/{rule_id}/revoke` | defender | 200 | Revoke an owned custom detection rule (or another owner's with action.release_others) |
+| POST | `/v1/targets/{target}/route-shapes` | executor, producer | 200 | Report bounded sanitized in-memory route metadata shapes observed by a gateway |
+| GET | `/v1/targets/{target}/route-shapes` | reader, defender | 200 | Latest sanitized in-memory route metadata shapes for a target in scope |
 | POST | `/v1/producer/epochs` | producer | 200 | Register a new producer epoch |
 | GET | `/v1/producer/state` | producer | 200 | Committed sequences per epoch for outbox reconciliation |
 | PUT | `/v1/producer/blobs/{epoch}/{sequence}/{part}` | producer | 200 | Stream one body blob; verified against Sentry-Content-SHA256 before staging |
@@ -181,6 +186,8 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 | `capture.http3` | capture | unavailable | HTTP/3/QUIC is not offered: no UDP listener, no Alt-Svc from the gateway, and an upstream Alt-Svc is removed by default (upstream_alt_svc: strip) and the removal recorded. |
 | `capture.trusted_proxy` | capture | implemented | Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims. |
 | `detection.generic_http_rules` | detection | implemented | Deterministic generic HTTP rules with stable incident revisions and durable escalation events. |
+| `detection.custom_rules` | detection | implemented | Grant-authorized target-scoped custom detection rules evaluated in memory at the gateway and escalated as finding-linked platform incidents. |
+| `capture.hit_only` | capture | implemented | Shield / hit-only capture mode: benign requests matching no policy, custom detector or built-in attack detector forward in memory with zero spool or database writes; matched requests capture in full. |
 | `api.events_cursor` | api | implemented | Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs. |
 | `api.request_features` | api | implemented | Projected metadata features with approved route IDs and opaque target-scoped value handles. |
 | `api.raw_evidence` | api | implemented | Raw envelope and body retrieval require evidence.raw_read and are audited. |
@@ -272,3 +279,6 @@ Every error response is `{"error": {"code", "message", "request_id", "violations
 - `drost.sentry.request-predicate.v2`
 - `drost.sentry.producer-batch.v1`
 - `drost.sentry.producer-batch-receipt.v1`
+- `drost.sentry.detection-rule-request.v1`
+- `drost.sentry.detection-rule.v1`
+- `drost.sentry.route-shapes.v1`

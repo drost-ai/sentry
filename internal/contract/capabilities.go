@@ -67,7 +67,7 @@ type Capabilities struct {
 	Installation  string             `json:"installation" schema:"maxLength=64"`
 	Profile       string             `json:"profile" schema:"enum=local-foundation"`
 	Build         string             `json:"build" schema:"maxLength=128"`
-	SchemaFormats []string           `json:"schema_formats" schema:"maxItems=32"`
+	SchemaFormats []string           `json:"schema_formats" schema:"maxItems=48"`
 	Capabilities  []CapabilityEntry  `json:"capabilities" schema:"maxItems=128"`
 	Actions       []ActionCapability `json:"actions" schema:"maxItems=8"`
 	EventTypes    []string           `json:"event_types" schema:"maxItems=32"`
@@ -85,6 +85,7 @@ var SchemaFormats = []string{
 	PolicyLanguageVersion, CanonicalizationVersion,
 	FormatActionRequestV2, FormatTargetConfigV2, FormatExecutorAckV2, FormatGatewayMembership, PolicyLanguageV2,
 	FormatProducerBatch, FormatProducerBatchReceipt,
+	FormatDetectionRuleRequest, FormatDetectionRule, FormatRouteShapeSnapshot,
 }
 
 // LocalFoundationCapabilities is the truthful capability table of the E01
@@ -107,6 +108,8 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "capture.http3", Area: "capture", Status: StatusUnavailable, Note: "HTTP/3/QUIC is not offered: no UDP listener, no Alt-Svc from the gateway, and an upstream Alt-Svc is removed by default (upstream_alt_svc: strip) and the removal recorded."},
 	{ID: "capture.trusted_proxy", Area: "capture", Status: StatusImplemented, Note: "Superseded by capture.proxy_protocol_v2 and capture.trusted_l7_header; untrusted forwarding headers remain claims."},
 	{ID: "detection.generic_http_rules", Area: "detection", Status: StatusImplemented, Note: "Deterministic generic HTTP rules with stable incident revisions and durable escalation events."},
+	{ID: "detection.custom_rules", Area: "detection", Status: StatusImplemented, Note: "Grant-authorized target-scoped custom detection rules evaluated in memory at the gateway and escalated as finding-linked platform incidents."},
+	{ID: "capture.hit_only", Area: "capture", Status: StatusImplemented, Note: "Shield / hit-only capture mode: benign requests matching no policy, custom detector or built-in attack detector forward in memory with zero spool or database writes; matched requests capture in full."},
 	{ID: "api.events_cursor", Area: "api", Status: StatusImplemented, Note: "Durable journal with independent resumable cursors and long-poll; at-least-once delivery with stable event IDs."},
 	{ID: "api.request_features", Area: "api", Status: StatusImplemented, Note: "Projected metadata features with approved route IDs and opaque target-scoped value handles."},
 	{ID: "api.raw_evidence", Area: "api", Status: StatusImplemented, Note: "Raw envelope and body retrieval require evidence.raw_read and are audited."},
@@ -203,8 +206,8 @@ func ImplementedActions() []ActionCapability {
 	common := ActionCapability{
 		Modes:             []string{ModeSimulate, ModeEnforce},
 		PredicateLanguage: PolicyLanguageVersion,
-		MatchFields:       []string{"method", "route_id", "path_handle", "header", "query"},
-		Operators:         []string{"present", "equals"},
+		MatchFields:       []string{"method", "route_id", "path_handle", "path", "header", "query"},
+		Operators:         []string{"present", "equals", "contains", "regex"},
 		MaxMethods:        MaxMethods,
 		MaxHeaderConds:    MaxFieldConds,
 		MaxQueryConds:     MaxFieldConds,

@@ -121,13 +121,23 @@ func TestExcludedContentIsFound(t *testing.T) {
 		"x/gitea-install/state.checkpoints.json":     "raw installation state",
 		"catalog/catalog.db":                         "catalog or spool file",
 		"agents/triage/agent.json":                   "",
-		"docs/qualification/e04-runs/cp11/README.md": "",
+		"docs/qualification/e04-runs/cp11/README.md": "internal qualification log",
+		"tests/e05/q01run.py":                        "internal qualification log",
 		"internal/frontdoor/frontdoor.go":            "",
 	} {
 		got := pathFindings("tree", path)
 		if want == "" && len(got) > 0 || want != "" && (len(got) == 0 || got[0].Kind != want) {
 			t.Errorf("%s: %v, want %q", path, got, want)
 		}
+	}
+	if len(contentFindings("tree", "x", []byte("/"+"Users/devuser/work"))) == 0 {
+		t.Error("a developer local path was not found")
+	}
+	if len(contentFindings("tree", "x", []byte("178."+"105.12.34"))) == 0 {
+		t.Error("an internal VPS IP was not found")
+	}
+	if len(contentFindings("tree", "x", []byte("target="+"private"+"kind"))) == 0 {
+		t.Error("an internal target name was not found")
 	}
 	if len(contentFindings("tree", "x", []byte(`{"format": "drost.sentry.local-key.v1", "id": "k", "key": "`+strings.Repeat("c2VjcmV0", 4)+`"}`))) == 0 {
 		t.Error("a local key file was not found")

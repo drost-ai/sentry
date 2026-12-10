@@ -1041,7 +1041,8 @@ func (d *Detector) input(evidenceID string, rec *contract.ProducerRecord, meta s
 		RawPath: rawPath, DecodedPath: decodeOnce(rawPath), Canonical: path.Canonical, PathOK: path.Determinate,
 		RequestURI: h.Request.RequestURI, Status: h.Response.Status, Origin: h.Response.Origin,
 		Disposition: h.Decision.Disposition, ResponseIncomplete: !h.Response.Body.Complete, Partial: rec.Stage() == contract.StageOpen,
-		Query: LenientQuery(rawQuery), QueryHandles: map[string]string{},
+		Detections: append([]contract.DetectionMatch(nil), h.Decision.Detections...),
+		Query:      LenientQuery(rawQuery), QueryHandles: map[string]string{},
 	}
 	feats, found, err := r.features(evidenceID)
 	if err != nil {

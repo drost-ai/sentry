@@ -103,6 +103,7 @@ type Options struct {
 	// (zero: incident claims never expire, as before the setting existed).
 	IncidentProtectionSeconds int64
 	FailurePolicy             string
+	CaptureMode               string
 	GatewayLimits             gateway.Limits
 	FailWrites                *atomic.Bool
 	PlatformTransport         http.RoundTripper
@@ -441,7 +442,7 @@ func (e *Env) StartGateway() {
 			Listen: "127.0.0.1:18000", Upstream: upstream, PlatformURL: e.PlatformURL(), StateDir: "gateway-state",
 			SpoolKeyFile: "secrets/spool.key", ProducerTokenFile: "secrets/gw-1-producer.token",
 			ExecutorTokenFile: "secrets/gw-1-executor.token", ProbeKeyFile: "secrets/probe.key",
-			CaptureFailurePolicy: e.Opts.FailurePolicy, Limits: e.Opts.GatewayLimits, TLS: e.Opts.TLS,
+			CaptureFailurePolicy: e.Opts.FailurePolicy, CaptureMode: e.Opts.CaptureMode, Limits: e.Opts.GatewayLimits, TLS: e.Opts.TLS,
 		}
 		if len(e.Opts.Listeners) > 0 {
 			e.GatewayCfg.Format, e.GatewayCfg.Listen, e.GatewayCfg.TLS = gateway.ConfigFormatV2, "", nil

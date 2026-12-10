@@ -125,22 +125,25 @@ var (
 )
 
 // RouteSelector picks the path scope of a predicate: an approved route ID
-// from target configuration, or the exact canonical path behind an opaque
-// path handle from request features. Exactly one must be set, or neither for
-// a method/header/query-only predicate.
+// from target configuration, the exact canonical path behind an opaque
+// path handle from request features, or (v2) a canonical path selector.
+// Exactly one must be set, or neither for a method/header/query-only predicate.
 type RouteSelector struct {
-	RouteID    string `json:"route_id,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	PathHandle string `json:"path_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
+	RouteID    string     `json:"route_id,omitempty" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	PathHandle string     `json:"path_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
+	Path       *PathMatch `json:"path,omitempty"`
 }
 
 // FieldCondition matches a header or query parameter. "present" needs only
 // the name; "equals" needs exactly one of a literal value or an opaque value
-// handle obtained from request features.
+// handle obtained from request features; "contains" and "regex" (v2) take a
+// bounded printable ASCII literal or RE2 pattern.
 type FieldCondition struct {
-	Name        string `json:"name" schema:"pattern=^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$"`
-	Op          string `json:"op" schema:"enum=present|equals"`
-	Value       string `json:"value,omitempty" schema:"maxLength=256"`
-	ValueHandle string `json:"value_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
+	Name            string `json:"name" schema:"pattern=^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$"`
+	Op              string `json:"op" schema:"enum=present|equals|contains|regex"`
+	Value           string `json:"value,omitempty" schema:"maxLength=256"`
+	ValueHandle     string `json:"value_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
+	CaseInsensitive bool   `json:"ascii_case_insensitive,omitempty"`
 }
 
 // RequestPredicate is the bounded match language. With only methods, route,
@@ -182,7 +185,22 @@ func (p *RequestPredicate) Conditions() int {
 }
 
 // UsesV2 reports whether the predicate needs request-predicate v2.
-func (p *RequestPredicate) UsesV2() bool { return p.Source != nil || p.Body != nil }
+func (p *RequestPredicate) UsesV2() bool {
+	if p.Source != nil || p.Body != nil {
+		return true
+	}
+	if p.Route != nil && p.Route.Path != nil {
+		return true
+	}
+	for _, list := range [][]FieldCondition{p.Headers, p.Query} {
+		for _, c := range list {
+			if c.Op == "contains" || c.Op == "regex" {
+				return true
+			}
+		}
+	}
+	return false
+}
 
 // Validate checks predicate structure. A predicate must constrain at least
 // one dimension; an empty predicate (match everything) is rejected.
@@ -198,8 +216,32 @@ func (p *RequestPredicate) Validate() error {
 			return fmt.Errorf("method %q is not an uppercase token", m)
 		}
 	}
-	if p.Route != nil && (p.Route.RouteID == "") == (p.Route.PathHandle == "") {
-		return errors.New("route selector needs exactly one of route_id or path_handle")
+	if p.Route != nil {
+		set := 0
+		if p.Route.RouteID != "" {
+			set++
+		}
+		if p.Route.PathHandle != "" {
+			set++
+		}
+		if p.Route.Path != nil {
+			set++
+		}
+		if set != 1 {
+			return errors.New("route selector needs exactly one of route_id, path_handle or path")
+		}
+		if p.Route.Path != nil {
+			if p.Route.Path.Op != "exact" && p.Route.Path.Op != "prefix" {
+				return fmt.Errorf("route path op %q must be exact or prefix", p.Route.Path.Op)
+			}
+			r := CanonicalPath(p.Route.Path.Value)
+			if !r.Determinate || r.Canonical != p.Route.Path.Value {
+				return errors.New("route path value must be a canonical path")
+			}
+			if p.Route.Path.Op == "prefix" && !strings.HasSuffix(p.Route.Path.Value, "/") {
+				return errors.New("route prefix path must end with /")
+			}
+		}
 	}
 	if err := validateConditions("header", p.Headers, func(n string) bool { return headerNameRE.MatchString(n) }); err != nil {
 		return err
@@ -233,22 +275,46 @@ func validateConditions(kind string, conds []FieldCondition, validName func(stri
 		if !validName(name) {
 			return fmt.Errorf("%s name %q is not permitted", kind, c.Name)
 		}
-		key := name + "\x00" + c.Op + "\x00" + c.Value + "\x00" + c.ValueHandle
+		ci := "0"
+		if c.CaseInsensitive {
+			ci = "1"
+		}
+		key := name + "\x00" + c.Op + "\x00" + c.Value + "\x00" + c.ValueHandle + "\x00" + ci
 		if seen[key] {
 			return fmt.Errorf("duplicate %s condition on %q", kind, c.Name)
 		}
 		seen[key] = true
 		switch c.Op {
 		case "present":
-			if c.Value != "" || c.ValueHandle != "" {
+			if c.Value != "" || c.ValueHandle != "" || c.CaseInsensitive {
 				return fmt.Errorf("%s present condition on %q takes no value", kind, c.Name)
 			}
 		case "equals":
+			if c.CaseInsensitive {
+				return fmt.Errorf("%s equals condition on %q does not support ascii_case_insensitive", kind, c.Name)
+			}
 			if (c.Value == "") == (c.ValueHandle == "") {
 				return fmt.Errorf("%s equals condition on %q needs exactly one of value or value_handle", kind, c.Name)
 			}
 			if len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
 				return fmt.Errorf("%s literal for %q must be printable ASCII up to %d bytes", kind, c.Name, MaxLiteralLength)
+			}
+		case "contains":
+			if c.ValueHandle != "" || c.Value == "" {
+				return fmt.Errorf("%s contains condition on %q requires value and no value_handle", kind, c.Name)
+			}
+			if len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
+				return fmt.Errorf("%s contains value for %q must be printable ASCII up to %d bytes", kind, c.Name, MaxLiteralLength)
+			}
+		case "regex":
+			if c.ValueHandle != "" || c.Value == "" {
+				return fmt.Errorf("%s regex condition on %q requires value and no value_handle", kind, c.Name)
+			}
+			if !printableASCII.MatchString(c.Value) {
+				return fmt.Errorf("%s regex pattern for %q must be printable ASCII", kind, c.Name)
+			}
+			if err := CheckBodyPattern(c.Value, c.CaseInsensitive, 4096); err != nil {
+				return fmt.Errorf("%s regex for %q: %w", kind, c.Name, err)
 			}
 		default:
 			return fmt.Errorf("unknown %s operator %q", kind, c.Op)
@@ -257,11 +323,14 @@ func validateConditions(kind string, conds []FieldCondition, validName func(stri
 	return nil
 }
 
-// Citations bind an action or assessment to platform evidence.
+// Citations bind an action or assessment to platform evidence, or (for v2
+// actions under action.citation.external_proof) to an external finding proof.
 type Citations struct {
-	IncidentID       string   `json:"incident_id,omitempty" schema:"pattern=^in_[a-z2-7]{26}$"`
-	IncidentRevision int      `json:"incident_revision,omitempty" schema:"min=1"`
-	EvidenceIDs      []string `json:"evidence_ids" schema:"minItems=1;maxItems=32;itemPattern=^ev1_[0-9a-f]{32}$"`
+	IncidentID        string   `json:"incident_id,omitempty" schema:"pattern=^in_[a-z2-7]{26}$"`
+	IncidentRevision  int      `json:"incident_revision,omitempty" schema:"min=1"`
+	EvidenceIDs       []string `json:"evidence_ids,omitempty" schema:"maxItems=32;itemPattern=^ev1_[0-9a-f]{32}$"`
+	ExternalFindingID string   `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ProofDigest       string   `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 }
 
 // ExemptionSpec carves an owned exception out of one specific Sentry deny
@@ -279,29 +348,34 @@ type ExemptionSpec struct {
 // E01 schema (internal/contract/v1) and admits metadata predicates only; v2
 // admits the request-predicate v2 source and body clauses.
 type ActionRequest struct {
-	Format          string            `json:"format" schema:"enum=drost.sentry.action-request.v1|drost.sentry.action-request.v2"`
-	Type            string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
-	Target          string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Mode            string            `json:"mode" schema:"enum=simulate|enforce"`
-	DurationSeconds int               `json:"duration_seconds" schema:"min=10;max=86400"`
-	GrantID         string            `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
-	GrantRevision   int               `json:"grant_revision" schema:"min=1"`
-	PreviewID       string            `json:"preview_id" schema:"pattern=^ip_[a-z2-7]{26}$"`
-	Citations       Citations         `json:"citations"`
-	Reason          string            `json:"reason" schema:"minLength=1;maxLength=1024"`
-	IdempotencyKey  string            `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
-	Renews          string            `json:"renews,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	Deny            *RequestPredicate `json:"deny,omitempty"`
-	Exemption       *ExemptionSpec    `json:"exemption,omitempty"`
-	AgentName       string            `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
-	AgentVersion    string            `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
+	Format            string            `json:"format" schema:"enum=drost.sentry.action-request.v1|drost.sentry.action-request.v2"`
+	Type              string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	Target            string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Mode              string            `json:"mode" schema:"enum=simulate|enforce"`
+	DurationSeconds   int               `json:"duration_seconds" schema:"min=10;max=86400"`
+	GrantID           string            `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision     int               `json:"grant_revision" schema:"min=1"`
+	PreviewID         string            `json:"preview_id" schema:"pattern=^ip_[a-z2-7]{26}$"`
+	Citations         Citations         `json:"citations"`
+	Reason            string            `json:"reason" schema:"minLength=1;maxLength=1024"`
+	IdempotencyKey    string            `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
+	Renews            string            `json:"renews,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Deny              *RequestPredicate `json:"deny,omitempty"`
+	Exemption         *ExemptionSpec    `json:"exemption,omitempty"`
+	AgentName         string            `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
+	AgentVersion      string            `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
+	ExternalFindingID string            `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	LoopRunID         string            `json:"loop_run_id,omitempty" schema:"maxLength=128"`
 }
 
 // Validate performs cross-field checks of the variant structure.
 func (r *ActionRequest) Validate() error {
 	if r.Format != FormatActionRequestV2 {
 		if p := r.Predicate(); p != nil && p.UsesV2() {
-			return errors.New("source and body clauses require action-request v2")
+			return errors.New("source, body, path and substring/regex clauses require action-request v2")
+		}
+		if r.Citations.ExternalFindingID != "" || r.Citations.ProofDigest != "" || r.ExternalFindingID != "" || r.LoopRunID != "" {
+			return errors.New("external finding metadata and citations require action-request v2")
 		}
 	}
 	switch r.Type {
@@ -324,6 +398,15 @@ func (r *ActionRequest) Validate() error {
 	}
 	if (r.Citations.IncidentID == "") != (r.Citations.IncidentRevision == 0) {
 		return errors.New("citations.incident_id and incident_revision must be given together")
+	}
+	if (r.Citations.ExternalFindingID == "") != (r.Citations.ProofDigest == "") {
+		return errors.New("citations.external_finding_id and proof_digest must be given together")
+	}
+	if len(r.Citations.EvidenceIDs) == 0 && r.Citations.ExternalFindingID == "" {
+		return errors.New("citations require at least one evidence_id or external_finding_id with proof_digest")
+	}
+	if len(r.Citations.EvidenceIDs) == 0 && r.Citations.IncidentID != "" {
+		return errors.New("citing an incident requires at least one evidence_id")
 	}
 	return uniqueStrings("citations.evidence_ids", r.Citations.EvidenceIDs)
 }
@@ -519,6 +602,8 @@ type Action struct {
 	RevokedBy              string        `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	EndReason              string        `json:"end_reason,omitempty" schema:"maxLength=256"`
 	SupersededBy           string        `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	ExternalFindingID      string        `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	LoopRunID              string        `json:"loop_run_id,omitempty" schema:"maxLength=128"`
 	ClaimNotice            string        `json:"claim_notice" schema:"maxLength=256"`
 	Rollout                *Rollout      `json:"rollout,omitempty"`
 }
@@ -539,12 +624,15 @@ type ActionEvent struct {
 
 // CompiledCondition is the gateway-side form of a field condition. Equality
 // values are compiled to salted SHA-256 digests so policy sets and gateway
-// policy caches never contain literal values.
+// policy caches never contain literal equality values; v2 substring/regex
+// values are sealed with policy revisions and gateway caches at rest.
 type CompiledCondition struct {
-	Name   string `json:"name" schema:"maxLength=64"`
-	Op     string `json:"op" schema:"enum=present|equals_digest"`
-	Salt   string `json:"salt,omitempty" schema:"pattern=^[0-9a-f]{32}$"`
-	Digest string `json:"digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	Name            string `json:"name" schema:"maxLength=64"`
+	Op              string `json:"op" schema:"enum=present|equals_digest|contains|regex"`
+	Salt            string `json:"salt,omitempty" schema:"pattern=^[0-9a-f]{32}$"`
+	Digest          string `json:"digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	Value           string `json:"value,omitempty" schema:"maxLength=256"`
+	CaseInsensitive bool   `json:"ascii_case_insensitive,omitempty"`
 }
 
 // PathMatch is a compiled path selector over canonical paths.
@@ -567,16 +655,28 @@ type CompiledMatch struct {
 	OnIndeterminate string              `json:"on_indeterminate" schema:"enum=match|no_match"`
 }
 
+// hasExtendedFieldOp reports whether m uses v2 header/query operators.
+func (m *CompiledMatch) hasExtendedFieldOp() bool {
+	for _, list := range [][]CompiledCondition{m.Headers, m.Query} {
+		for _, c := range list {
+			if c.Op == "contains" || c.Op == "regex" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // Validate checks the compiled form the gateway is about to install.
 func (m *CompiledMatch) Validate() error {
 	switch m.Language {
 	case PolicyLanguageVersion:
-		if m.Source != nil || m.Body != nil {
-			return errors.New("metadata-predicate v1 carries no source or body clause")
+		if m.Source != nil || m.Body != nil || m.hasExtendedFieldOp() {
+			return errors.New("metadata-predicate v1 carries no source, body or substring/regex clause")
 		}
 	case PolicyLanguageV2:
-		if m.Source == nil && m.Body == nil {
-			return errors.New("request-predicate v2 is used only with a source or body clause")
+		if m.Source == nil && m.Body == nil && !m.hasExtendedFieldOp() {
+			return errors.New("request-predicate v2 is used only with a source, body or substring/regex clause")
 		}
 		if m.Source != nil {
 			if err := m.Source.validate(); err != nil {
@@ -612,12 +712,23 @@ func (m *CompiledMatch) Validate() error {
 		for _, c := range list {
 			switch c.Op {
 			case "present":
-				if c.Salt != "" || c.Digest != "" {
-					return errors.New("present condition has digest material")
+				if c.Salt != "" || c.Digest != "" || c.Value != "" || c.CaseInsensitive {
+					return errors.New("present condition has digest or value material")
 				}
 			case "equals_digest":
-				if len(c.Salt) != 32 || len(c.Digest) != 64 {
+				if len(c.Salt) != 32 || len(c.Digest) != 64 || c.Value != "" || c.CaseInsensitive {
 					return errors.New("equals_digest condition lacks salt or digest")
+				}
+			case "contains":
+				if c.Salt != "" || c.Digest != "" || c.Value == "" || len(c.Value) > MaxLiteralLength || !printableASCII.MatchString(c.Value) {
+					return errors.New("contains condition has invalid value")
+				}
+			case "regex":
+				if c.Salt != "" || c.Digest != "" || c.Value == "" || !printableASCII.MatchString(c.Value) {
+					return errors.New("regex condition has invalid value")
+				}
+				if err := CheckBodyPattern(c.Value, c.CaseInsensitive, 4096); err != nil {
+					return err
 				}
 			default:
 				return fmt.Errorf("unsupported compiled op %q", c.Op)
@@ -677,14 +788,15 @@ type ProtectedScope struct {
 // replace their installed set atomically; a set never extends a policy beyond
 // its own expires_at.
 type PolicySet struct {
-	Format      string          `json:"format" schema:"enum=drost.sentry.policy-set.v1"`
-	Target      string          `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	SetRevision uint64          `json:"set_revision"`
-	GeneratedAt time.Time       `json:"generated_at"`
-	ServerTime  time.Time       `json:"server_time"`
-	Policies    []GatewayPolicy `json:"policies" schema:"maxItems=256"`
-	Protected   ProtectedScope  `json:"protected"`
-	Suspended   bool            `json:"new_actions_suspended"`
+	Format         string                  `json:"format" schema:"enum=drost.sentry.policy-set.v1"`
+	Target         string                  `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	SetRevision    uint64                  `json:"set_revision"`
+	GeneratedAt    time.Time               `json:"generated_at"`
+	ServerTime     time.Time               `json:"server_time"`
+	Policies       []GatewayPolicy         `json:"policies" schema:"maxItems=256"`
+	DetectionRules []CompiledDetectionRule `json:"detection_rules,omitempty" schema:"maxItems=256"`
+	Protected      ProtectedScope          `json:"protected"`
+	Suspended      bool                    `json:"new_actions_suspended"`
 	// MembershipGeneration (v2 executors) is the gateway membership the set
 	// was built under; acknowledgments must name it.
 	MembershipGeneration uint64 `json:"membership_generation,omitempty"`

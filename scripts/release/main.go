@@ -48,7 +48,7 @@ const toolchain = "go1.27.4"
 
 // Binaries by artifact.
 var (
-	cliBinaries     = []string{"drostctl", "sentry-mcp"}
+	cliBinaries     = []string{"drostctl", "sentry-mcp", "sentry-match"}
 	runtimeBinaries = []string{"sentry-platform", "sentry-gateway"}
 	edgeBinaries    = []string{"sentry-frontdoor", "sentry-restoration"}
 	// sensorBinaries are the Kubernetes sensor image's (E05): the node and

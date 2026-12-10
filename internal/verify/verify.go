@@ -337,6 +337,11 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 				if route.Op == "prefix" {
 					r.path += marker
 				}
+			case pred.Route.Path != nil:
+				r.path = pred.Route.Path.Value
+				if pred.Route.Path.Op == "prefix" {
+					r.path += marker
+				}
 			default:
 				res, found, err := features.Resolve(tx, cfg.Target, pred.Route.PathHandle)
 				if err != nil || !found {
@@ -367,6 +372,21 @@ func value(tx *store.Tx, target string, c contract.FieldCondition) (string, erro
 	switch {
 	case c.Op == "present":
 		return marker, nil
+	case c.Op == "regex":
+		flags := syntax.Perl
+		if c.CaseInsensitive {
+			flags |= syntax.FoldCase
+		}
+		re, err := syntax.Parse(c.Value, flags)
+		if err != nil {
+			return "", err
+		}
+		var out []byte
+		example(re.Simplify(), &out)
+		if len(out) == 0 {
+			return "", errNotProbeable{"no generated probe value matches the regex field condition"}
+		}
+		return string(out), nil
 	case c.ValueHandle != "":
 		res, found, err := features.Resolve(tx, target, c.ValueHandle)
 		if err != nil || !found {

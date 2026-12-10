@@ -52,6 +52,7 @@ type table struct {
 	protected   policy.Protected
 	denies      []activePolicy
 	exempts     []activePolicy
+	detections  []contract.CompiledDetectionRule
 }
 
 // Stats are executor counters.
@@ -218,6 +219,19 @@ func (e *Executor) build(set contract.PolicySet, deadlines map[string][2]time.Ti
 		results = append(results, res)
 	}
 	sort.Slice(t.denies, func(i, j int) bool { return t.denies[i].pol.PolicyID < t.denies[j].pol.PolicyID })
+	for _, dr := range set.DetectionRules {
+		if err := dr.Validate(); err != nil {
+			continue
+		}
+		if dr.Target != e.target {
+			continue
+		}
+		if dr.Match.Source != nil && (dr.Match.Source.TrustRule != e.trustRule || dr.Match.Source.TrustRevision != e.trustRev) {
+			continue
+		}
+		t.detections = append(t.detections, dr)
+	}
+	sort.Slice(t.detections, func(i, j int) bool { return t.detections[i].RuleID < t.detections[j].RuleID })
 	return t, results
 }
 
@@ -363,27 +377,51 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 			d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "exemption", Mode: ap.pol.Mode, Effect: effect, Indeterminate: ind})
 		}
 	}
-	if protected {
-		return d
+	if !protected {
+		for _, ap := range t.denies {
+			if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
+				continue
+			}
+			matched, ind, res := evaluate(ap)
+			if res != nil {
+				res.Applied = bodyApplied(res, matched, exempted[ap.pol.PolicyID], ap.pol.Mode)
+			}
+			if !matched || exempted[ap.pol.PolicyID] {
+				continue
+			}
+			if ap.pol.Mode == contract.ModeSimulate {
+				d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "deny", Mode: ap.pol.Mode, Effect: "would_deny", Indeterminate: ind})
+				continue
+			}
+			d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "deny", Mode: ap.pol.Mode, Effect: "denied", Indeterminate: ind})
+			if d.Deny == nil {
+				d.Deny = &capture.Deny{Status: ap.pol.DenyStatus, PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID}
+			}
+		}
 	}
-	for _, ap := range t.denies {
-		if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
-			continue
+	// Custom detection rules evaluate even on protected routes; they never
+	// deny traffic and only signal capture + incident escalation.
+	for _, dr := range t.detections {
+		det := policy.EvaluateDetail(&dr.Match, &req)
+		if det.Body != nil && body == nil {
+			d.NeedsBody = max(d.NeedsBody, dr.Match.Body.MaxInspectBytes)
 		}
-		matched, ind, res := evaluate(ap)
-		if res != nil {
-			res.Applied = bodyApplied(res, matched, exempted[ap.pol.PolicyID], ap.pol.Mode)
+		matched, ind := false, det.BodyPassed
+		switch det.Outcome {
+		case policy.Match:
+			matched = true
+		case policy.Indeterminate:
+			matched, ind = dr.Match.OnIndeterminate == "match", true
 		}
-		if !matched || exempted[ap.pol.PolicyID] {
-			continue
-		}
-		if ap.pol.Mode == contract.ModeSimulate {
-			d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "deny", Mode: ap.pol.Mode, Effect: "would_deny", Indeterminate: ind})
-			continue
-		}
-		d.Matches = append(d.Matches, contract.PolicyMatch{PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID, Kind: "deny", Mode: ap.pol.Mode, Effect: "denied", Indeterminate: ind})
-		if d.Deny == nil {
-			d.Deny = &capture.Deny{Status: ap.pol.DenyStatus, PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID}
+		if matched {
+			d.Detections = append(d.Detections, contract.DetectionMatch{
+				RuleID:            dr.RuleID,
+				RuleName:          dr.RuleName,
+				ExternalFindingID: dr.ExternalFindingID,
+				Severity:          dr.Severity,
+				Class:             dr.Class,
+				Indeterminate:     ind,
+			})
 		}
 	}
 	return d
@@ -492,6 +530,14 @@ func (e *Executor) ack(ctx context.Context, set contract.PolicySet, results []co
 		e.Stats.LastAckNanos.Store(now.UnixNano())
 	}
 	return err
+}
+
+// ReportRouteShapes uploads sanitized in-memory route metadata shapes to the platform.
+func (e *Executor) ReportRouteShapes(ctx context.Context, snap contract.RouteShapeSnapshot) error {
+	if e.client == nil {
+		return nil
+	}
+	return e.client.ReportRouteShapes(ctx, snap)
 }
 
 func errClass(err error) string {

@@ -189,3 +189,8 @@ func (c *Client) PolicySet(ctx context.Context, after uint64, incarnation string
 func (c *Client) Ack(ctx context.Context, ack contract.ExecutorAck) error {
 	return c.Do(ctx, "POST", "/v1/executor/acks", ack, nil)
 }
+
+// ReportRouteShapes uploads bounded sanitized in-memory route metadata shapes.
+func (c *Client) ReportRouteShapes(ctx context.Context, snap contract.RouteShapeSnapshot) error {
+	return c.Do(ctx, "POST", "/v1/targets/"+url.PathEscape(snap.Target)+"/route-shapes", snap, nil)
+}

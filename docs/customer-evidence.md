@@ -71,10 +71,7 @@ operator-confirmed `install activate` (`capture_confirmed` with zero
 standing agent grants and durable PostgreSQL 17 HTTP/2 evidence commits),
 and `install capture-rollback` (`rollback_verified` with `pgdata`
 preserved). The rehearsal identified and resolved a Docker Compose v2
-`create --no-deps` flag defect in capture staging (`0e4e0221`). Live
-example-app observers were upgraded to `0.5.0-rc.13` with TLS 1.3 +
-HTTP/2 on 2026-11-25 UTC (`observation_start: 2026-11-26`, earliest
-7-day real-calendar completion 2026-12-03 00:00 UTC).
+`create --no-deps` flag defect in capture staging (`0e4e0221`).
 
 ## Engineering measurements
 

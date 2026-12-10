@@ -1,11 +1,9 @@
 # ADR: sealed-group native custody
 
-Status: implementation and qualification in progress. The explicit `sealed-v1`
-runtime is available for engineering qualification. No capacity, support-tuple
-or whole-program proof is claimed.
-Owner: Codex. Epic E10 #1337, tickets SCG-01 to SCG-14.
-Current results and unresolved gates are in the
-[qualification record](qualification/e10-sealed-group-custody.md).
+Status: implementation and qualification record. The explicit `sealed-v1`
+runtime is available for engineering evaluation. No capacity, support-tuple
+or whole-program proof is claimed beyond [supported configuration](supported-configuration.md).
+Owner: Engineering. Epic E10, tickets SCG-01 to SCG-14.
 
 ## Problem and evidence
 

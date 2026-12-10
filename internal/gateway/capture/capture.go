@@ -36,9 +36,15 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/gateway/listener"
 	"github.com/drost-ai/sentry/internal/gateway/spool"
+	"github.com/drost-ai/sentry/internal/httprules"
 	"github.com/drost-ai/sentry/internal/policy"
 	probeauth "github.com/drost-ai/sentry/internal/probe"
 )
+
+// CaptureModeHitOnly evaluates policies, custom detection rules and built-in
+// request attack detectors purely in memory and spools only matched requests,
+// verification probes and refusals.
+const CaptureModeHitOnly = "hit_only"
 
 // ClaimHeaders are request headers that assert client identity on behalf of
 // an earlier hop. In the direct-edge profile they are recorded verbatim as
@@ -50,6 +56,7 @@ type Decision struct {
 	Evaluated   bool
 	SetRevision uint64
 	Matches     []contract.PolicyMatch
+	Detections  []contract.DetectionMatch
 	Deny        *Deny
 	// NeedsBody (from a decision without a body) is the largest inspection
 	// bound among active body policies the other clauses did not rule
@@ -87,6 +94,7 @@ type ProbeChecker interface {
 type Config struct {
 	Upstream         string
 	FailurePolicy    string
+	CaptureMode      string
 	CapturePolicy    contract.CapturePolicyRef
 	DrainTimeout     time.Duration
 	DrainMaxBytes    int64 // 0: no byte limit, only the time limit
@@ -110,12 +118,13 @@ type Config struct {
 
 // Stats are capture counters.
 type Stats struct {
-	Requests   atomic.Int64
-	Captured   atomic.Int64
-	Uncaptured atomic.Int64
-	Rejected   atomic.Int64
-	Denied     atomic.Int64
-	Probes     atomic.Int64
+	Requests         atomic.Int64
+	Captured         atomic.Int64
+	PassedUncaptured atomic.Int64
+	Uncaptured       atomic.Int64
+	Rejected         atomic.Int64
+	Denied           atomic.Int64
+	Probes           atomic.Int64
 	// ProbesRejected counts requests carrying the reserved probe header
 	// that failed probe checks (answered by Sentry, never forwarded).
 	ProbesRejected atomic.Int64
@@ -137,6 +146,65 @@ type Stats struct {
 	CanceledArrivals atomic.Int64
 }
 
+// RequestShape is a sanitized, memory-only metadata summary recorded in the
+// rolling ring buffer in hit_only capture mode (no query values, headers,
+// cookies or bodies are ever retained).
+type RequestShape struct {
+	ObservedAt    time.Time `json:"observed_at"`
+	Method        string    `json:"method"`
+	CanonicalPath string    `json:"canonical_path"`
+	QueryKeys     []string  `json:"query_keys,omitempty"`
+	ContentType   string    `json:"content_type,omitempty"`
+	Status        int       `json:"status"`
+}
+
+const defaultShapeRingCap = 4096
+
+type shapeRing struct {
+	mu    sync.Mutex
+	items []RequestShape
+	next  int
+	full  bool
+}
+
+func (r *shapeRing) add(s RequestShape) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if len(r.items) == 0 {
+		r.items = make([]RequestShape, defaultShapeRingCap)
+	}
+	r.items[r.next] = s
+	r.next++
+	if r.next >= len(r.items) {
+		r.next = 0
+		r.full = true
+	}
+}
+
+func (r *shapeRing) recent(limit int) []RequestShape {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	total := r.next
+	if r.full {
+		total = len(r.items)
+	}
+	if total == 0 {
+		return nil
+	}
+	if limit <= 0 || limit > total {
+		limit = total
+	}
+	out := make([]RequestShape, 0, limit)
+	for i := 0; i < limit; i++ {
+		idx := r.next - 1 - i
+		if idx < 0 {
+			idx += len(r.items)
+		}
+		out = append(out, r.items[idx])
+	}
+	return out
+}
+
 // Middleware wraps the upstream proxy.
 type Middleware struct {
 	cfg     Config
@@ -146,12 +214,17 @@ type Middleware struct {
 	probes  ProbeChecker
 	log     *slog.Logger
 	Stats   Stats
+	shapes  shapeRing
 	sealing sync.WaitGroup
 	// inspectHeld is the memory reserved by inspections in progress.
 	inspectHeld atomic.Int64
 	// OnSealed is called with the sequence of each sealed record (tests).
 	OnSealed func(seq uint64, rec *contract.ProducerRecord)
 }
+
+// RecentShapes returns up to limit most recent sanitized request metadata
+// shapes observed in hit_only capture mode (newest first, memory-only).
+func (m *Middleware) RecentShapes(limit int) []RequestShape { return m.shapes.recent(limit) }
 
 type deciderBox struct{ d Decider }
 
@@ -435,8 +508,54 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	decision := decide(nil)
 	inspectBody := decision.NeedsBody > 0 && r.Method != http.MethodConnect
 
-	if ok, reason := m.spool.Admit(); !ok {
+	var preTap *bodyTap
+	var preDT *deferredTee
+	var preInspected bool
+	if m.cfg.CaptureMode == CaptureModeHitOnly {
+		var bodyPrefix []byte
 		if inspectBody {
+			rc := http.NewResponseController(w)
+			preDT = &deferredTee{}
+			preTap = m.newTap(r, preDT, rc)
+			if r.Body != nil && r.Body != http.NoBody {
+				r.Body = preTap
+			}
+			body, insp, release := m.inspect(r, preTap, decision.NeedsBody)
+			defer release()
+			decision = decide(body)
+			for _, res := range decision.BodyResults {
+				if len(insp.Results) < 64 {
+					insp.Results = append(insp.Results, *res)
+				}
+			}
+			decision.Inspection = insp
+			bodyPrefix = body.Prefix
+			preInspected = true
+		}
+		builtinHit := probe == nil && refused == nil && r.Method != http.MethodConnect &&
+			httprules.MatchesRequest(rawPath, pathRes, rawQuery, bodyPrefix)
+		isHit := decision.Deny != nil || len(decision.Matches) > 0 || len(decision.Detections) > 0 ||
+			builtinHit || probe != nil || refused != nil || r.Method == http.MethodConnect
+		if !isHit {
+			if preDT != nil {
+				preDT.Drop()
+			}
+			sw := &statusRecorder{ResponseWriter: w}
+			m.next.ServeHTTP(sw, r)
+			if preTap != nil {
+				preTap.finish(http.NewResponseController(w), time.Millisecond, 0, true)
+			}
+			m.Stats.PassedUncaptured.Add(1)
+			m.recordShape(observed, r, pathRes, queryRes, sw.status)
+			return
+		}
+	}
+
+	if ok, reason := m.spool.Admit(); !ok {
+		if preDT != nil {
+			preDT.Drop()
+		}
+		if inspectBody && !preInspected {
 			// Capture failure never disables enforcement: body policies
 			// still inspect (nothing is recorded).
 			rc := http.NewResponseController(w)
@@ -448,6 +567,8 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				tap.finish(rc, time.Millisecond, 0, true)
 				release()
 			}()
+		} else if preTap != nil {
+			defer preTap.finish(http.NewResponseController(w), time.Millisecond, 0, true)
 		}
 		m.serveUncaptured(w, r, reason, decision, probe, refused)
 		return
@@ -467,11 +588,17 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Sentry policy answers early. Without it the server would silently
 	// discard or close the remaining body.
 	rc.EnableFullDuplex()
-	tap := m.newTap(r, capture.Writer(contract.PartRequestBody), rc)
-	if r.Body != nil && r.Body != http.NoBody {
-		r.Body = tap
+	var tap *bodyTap
+	if preTap != nil {
+		tap = preTap
+		preDT.Attach(capture.Writer(contract.PartRequestBody))
+	} else {
+		tap = m.newTap(r, capture.Writer(contract.PartRequestBody), rc)
+		if r.Body != nil && r.Body != http.NoBody {
+			r.Body = tap
+		}
 	}
-	if inspectBody {
+	if inspectBody && !preInspected {
 		// Pre-forward inspection: nothing reaches upstream until the
 		// policies decided on the inspected prefix.
 		body, insp, release := m.inspect(r, tap, decision.NeedsBody)
@@ -977,6 +1104,7 @@ func (m *Middleware) buildRecord(r *http.Request, pr peer, headers http.Header, 
 			Upstream: upstream,
 			Decision: contract.PolicyDecision{
 				PolicySetRevision: decision.SetRevision, Evaluated: decision.Evaluated, Matches: decision.Matches,
+				Detections:  decision.Detections,
 				Disposition: disposition, Canonicalization: contract.CanonicalizationVersion,
 				PathDeterminate: pathRes.Determinate, QueryDeterminate: queryRes.Determinate,
 				Inspection: decision.Inspection,
@@ -1061,8 +1189,12 @@ func appendReason(reasons []string, r string) []string {
 
 // PolicyDigest returns a stable digest of capture configuration.
 func PolicyDigest(cfg Config) string {
+	profile := "semantic_full"
+	if cfg.CaptureMode == CaptureModeHitOnly {
+		profile = CaptureModeHitOnly
+	}
 	keys := []string{
-		"profile=semantic_full",
+		"profile=" + profile,
 		"failure_policy=" + cfg.FailurePolicy,
 		fmt.Sprintf("drain_timeout=%s", cfg.DrainTimeout),
 		fmt.Sprintf("drain_max_bytes=%d", cfg.DrainMaxBytes),
@@ -1074,4 +1206,58 @@ func PolicyDigest(cfg Config) string {
 	sort.Strings(keys)
 	sum := sha256.Sum256([]byte(strings.Join(keys, "\n")))
 	return hex.EncodeToString(sum[:])
+}
+
+type statusRecorder struct {
+	http.ResponseWriter
+	status int
+}
+
+func (s *statusRecorder) WriteHeader(code int) {
+	if s.status == 0 {
+		s.status = code
+	}
+	s.ResponseWriter.WriteHeader(code)
+}
+
+func (s *statusRecorder) Write(p []byte) (int, error) {
+	if s.status == 0 {
+		s.status = http.StatusOK
+	}
+	return s.ResponseWriter.Write(p)
+}
+
+func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+func (m *Middleware) recordShape(observed time.Time, r *http.Request, pathRes contract.PathResult, queryRes contract.QueryResult, status int) {
+	if status == 0 {
+		status = http.StatusOK
+	}
+	var keys []string
+	if queryRes.Determinate && len(queryRes.Params) > 0 {
+		seen := map[string]bool{}
+		for _, p := range queryRes.Params {
+			if p.Name != "" && !seen[p.Name] && len(keys) < 16 {
+				seen[p.Name] = true
+				keys = append(keys, truncate(p.Name, 64))
+			}
+		}
+		sort.Strings(keys)
+	}
+	ct := r.Header.Get("Content-Type")
+	if semi := strings.IndexByte(ct, ';'); semi >= 0 {
+		ct = strings.TrimSpace(ct[:semi])
+	}
+	p := pathRes.Canonical
+	if !pathRes.Determinate {
+		p = "<indeterminate>"
+	}
+	m.shapes.add(RequestShape{
+		ObservedAt:    observed,
+		Method:        r.Method,
+		CanonicalPath: truncate(p, 256),
+		QueryKeys:     keys,
+		ContentType:   truncate(ct, 64),
+		Status:        status,
+	})
 }

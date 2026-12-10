@@ -1,0 +1,98 @@
+{
+  "$defs": {
+    "RouteShapeEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "canonical_path": {
+          "maxLength": 512,
+          "minLength": 1,
+          "type": "string"
+        },
+        "content_types": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 16,
+          "type": "array"
+        },
+        "last_seen_at": {
+          "format": "date-time",
+          "type": "string"
+        },
+        "method": {
+          "pattern": "^[A-Z!#$%&'*+.^_|~0-9-]{1,16}$",
+          "type": "string"
+        },
+        "query_keys": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
+        "status_2xx": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status_4xx": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status_5xx": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "total_seen": {
+          "minimum": 1,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "canonical_path",
+        "last_seen_at",
+        "method",
+        "status_2xx",
+        "status_4xx",
+        "status_5xx",
+        "total_seen"
+      ],
+      "type": "object"
+    },
+    "RouteShapeSnapshot": {
+      "additionalProperties": false,
+      "properties": {
+        "format": {
+          "enum": [
+            "drost.sentry.route-shapes.v1"
+          ],
+          "type": "string"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/RouteShapeEntry"
+          },
+          "maxItems": 128,
+          "type": "array"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        },
+        "updated_at": {
+          "format": "date-time",
+          "type": "string"
+        }
+      },
+      "required": [
+        "format",
+        "routes",
+        "target",
+        "updated_at"
+      ],
+      "type": "object"
+    }
+  },
+  "$id": "urn:drost:sentry:schema:route-shapes.v1",
+  "$ref": "#/$defs/RouteShapeSnapshot",
+  "$schema": "https://json-schema.org/draft/2020-12/schema"
+}

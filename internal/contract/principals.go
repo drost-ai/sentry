@@ -37,10 +37,15 @@ const (
 	// to the action type's capability, to use a source or body clause.
 	CapSourcePredicate = "action.predicate.source"
 	CapBodyPredicate   = "action.predicate.body"
+	// CapDetectionRuleManage allows managing target-scoped custom detection
+	// rules; CapExternalProofCitation allows citing verified external finding
+	// proofs when installing virtual patches.
+	CapDetectionRuleManage   = "detection.rule_manage"
+	CapExternalProofCitation = "action.citation.external_proof"
 )
 
 // GrantCapabilities lists valid capabilities.
-var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate, CapRetentionAdminister, CapEvidenceHold, CapIncidentClose}
+var GrantCapabilities = []string{CapRawRead, CapAssessmentSubmit, CapActionPreview, CapRequestDeny, CapPolicyExemption, CapReleaseOthers, CapSourcePredicate, CapBodyPredicate, CapDetectionRuleManage, CapExternalProofCitation, CapRetentionAdminister, CapEvidenceHold, CapIncidentClose}
 
 // readerCapabilities may be granted to reader principals; defender
 // principals may hold any capability.
@@ -174,7 +179,7 @@ func (c GrantConstraints) Validate() error {
 type GrantSpec struct {
 	Principal    string           `json:"principal" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	Targets      []string         `json:"targets" schema:"minItems=1;maxItems=16;itemPattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Capabilities []string         `json:"capabilities,omitempty" schema:"maxItems=8;itemPattern=^[a-z][a-z._]{2,63}$"`
+	Capabilities []string         `json:"capabilities,omitempty" schema:"maxItems=12;itemPattern=^[a-z][a-z._]{2,63}$"`
 	Modes        []string         `json:"modes,omitempty" schema:"maxItems=2;itemPattern=^(simulate|enforce)$"`
 	Constraints  GrantConstraints `json:"constraints"`
 	ValidFrom    *time.Time       `json:"valid_from,omitempty"`
@@ -215,8 +220,12 @@ func (g *GrantSpec) Validate(role string) error {
 		}
 	}
 	actions := contains(g.Capabilities, CapRequestDeny) || contains(g.Capabilities, CapPolicyExemption)
-	if (contains(g.Capabilities, CapSourcePredicate) || contains(g.Capabilities, CapBodyPredicate)) && !actions {
-		return errors.New("predicate capabilities require an action capability")
+	rules := contains(g.Capabilities, CapDetectionRuleManage)
+	if (contains(g.Capabilities, CapSourcePredicate) || contains(g.Capabilities, CapBodyPredicate)) && !actions && !rules {
+		return errors.New("predicate capabilities require an action or detection rule capability")
+	}
+	if contains(g.Capabilities, CapExternalProofCitation) && !actions {
+		return errors.New("action.citation.external_proof requires an action capability")
 	}
 	if contains(g.Capabilities, CapBodyPredicate) && g.Constraints.MaxBodyInspectBytes < 1 {
 		return errors.New("action.predicate.body requires constraints.max_body_inspect_bytes")

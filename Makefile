@@ -9,7 +9,7 @@ TEST_PACKAGE_PARALLELISM ?= 4
 BIN       := bin
 VERSION   ?= 0.0.0-dev
 LDFLAGS   := -s -w -X github.com/drost-ai/sentry/internal/version.Version=$(VERSION)
-BINARIES  := sentry-platform sentry-gateway sentry-fixture drostctl
+BINARIES  := sentry-platform sentry-gateway sentry-fixture sentry-match drostctl
 
 export GOTOOLCHAIN ?= go1.27.4
 export GOFLAGS     ?= -trimpath

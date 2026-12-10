@@ -83,6 +83,7 @@ docs/recovery.md
 docs/release-artifacts.md
 docs/release-gates.md
 docs/shared-byte-integration.md
+docs/shield-mode-and-loop.md
 docs/sizing-observation.md
 docs/support-matrix.md
 docs/supported-configuration.md
@@ -99,6 +100,8 @@ schemas/backup-manifest.v1.schema.json
 schemas/capabilities.v1.schema.json
 schemas/custody-status.v1.schema.json
 schemas/deletion-receipt.v1.schema.json
+schemas/detection-rule-request.v1.schema.json
+schemas/detection-rule.v1.schema.json
 schemas/endpoint-snapshot.v1.schema.json
 schemas/error.v1.schema.json
 schemas/event-page.v1.schema.json
@@ -125,6 +128,7 @@ schemas/raw-evidence.v1.schema.json
 schemas/request-features.v1.schema.json
 schemas/retention-plan.v1.schema.json
 schemas/retention-policy.v1.schema.json
+schemas/route-shapes.v1.schema.json
 schemas/sensor-batch.v1.schema.json
 schemas/sensor-coverage.v1.schema.json
 schemas/sensor-custody-batch.v1.schema.json

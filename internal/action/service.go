@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -106,6 +107,8 @@ type Service struct {
 	// SetChanged is called (outside transactions) when a target's desired
 	// policy set changed, to wake executors.
 	SetChanged func(target string)
+	shapesMu   sync.RWMutex
+	shapes     map[string]contract.RouteShapeSnapshot
 }
 
 // New creates the service.
@@ -632,6 +635,7 @@ func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (cont
 		rec := &actionRecord{Action: contract.Action{
 			Format: contract.FormatAction, ActionID: contract.NewID("ac"), Type: req.Type, Target: req.Target, Mode: req.Mode,
 			Owner: p.PrincipalID, Origin: "agent_request", Request: &reqCopy, RequestDigest: digest, GrantID: req.GrantID, GrantRevision: req.GrantRevision,
+			ExternalFindingID: req.ExternalFindingID, LoopRunID: req.LoopRunID,
 			CreatedAt: now, ClaimNotice: contract.ActionClaimNotice,
 		}}
 		if err := s.transition(tx, rec, contract.StateRequested, p.PrincipalID, "received"); err != nil {
@@ -954,6 +958,15 @@ func (s *Service) checkCitations(tx *store.Tx, grant contract.Grant, req *contra
 // durable evidence, or evidence whose custody weakened, constrains
 // controls already authorized.
 func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, at, now time.Time) *contract.APIError {
+	if len(req.Citations.EvidenceIDs) == 0 {
+		if req.Citations.ExternalFindingID != "" && req.Citations.ProofDigest != "" {
+			if !grant.Has(contract.CapExternalProofCitation) {
+				return contract.Errorf(contract.ErrCapabilityNotGranted, "external proof citations require %s", contract.CapExternalProofCitation)
+			}
+			return nil
+		}
+		return contract.Errorf(contract.ErrCitationInvalid, "action requires cited evidence")
+	}
 	var newest time.Time
 	for _, id := range req.Citations.EvidenceIDs {
 		// HTTP or sensor (E05) evidence; a sensor record is final, and its
@@ -1256,6 +1269,9 @@ func (s *Service) ReleaseForGrant(tx *store.Tx, g contract.Grant) error {
 			if _, err := s.bumpSet(tx, target, ch); err != nil {
 				return err
 			}
+		}
+		if err := s.releaseDetectionRulesForGrant(tx, g, target, ch); err != nil {
+			return err
 		}
 		if _, err := s.reconcile(tx, target, false, ch); err != nil {
 			return err

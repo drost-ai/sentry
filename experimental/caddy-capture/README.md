@@ -23,4 +23,4 @@ Run (from this directory):
 go run ./cmd/feasibility -out results/feasibility-run.json
 ```
 
-Findings and the adapter decision: [docs/qualification/e02-capture-feasibility.md](../../docs/qualification/e02-capture-feasibility.md).
+Findings and the adapter decision are summarized in [docs/e02-edge-contract.md](../../docs/e02-edge-contract.md).

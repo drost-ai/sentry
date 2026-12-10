@@ -60,6 +60,9 @@
     "CompiledCondition": {
       "additionalProperties": false,
       "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
         "digest": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
@@ -71,12 +74,18 @@
         "op": {
           "enum": [
             "present",
-            "equals_digest"
+            "equals_digest",
+            "contains",
+            "regex"
           ],
           "type": "string"
         },
         "salt": {
           "pattern": "^[0-9a-f]{32}$",
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 256,
           "type": "string"
         }
       },

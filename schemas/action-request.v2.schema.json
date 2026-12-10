@@ -25,6 +25,10 @@
         "exemption": {
           "$ref": "#/$defs/ExemptionSpec"
         },
+        "external_finding_id": {
+          "maxLength": 128,
+          "type": "string"
+        },
         "format": {
           "enum": [
             "drost.sentry.action-request.v1",
@@ -42,6 +46,10 @@
         },
         "idempotency_key": {
           "pattern": "^[A-Za-z0-9._:-]{8,128}$",
+          "type": "string"
+        },
+        "loop_run_id": {
+          "maxLength": 128,
           "type": "string"
         },
         "mode": {
@@ -165,8 +173,11 @@
             "type": "string"
           },
           "maxItems": 32,
-          "minItems": 1,
           "type": "array"
+        },
+        "external_finding_id": {
+          "maxLength": 128,
+          "type": "string"
         },
         "incident_id": {
           "pattern": "^in_[a-z2-7]{26}$",
@@ -175,11 +186,12 @@
         "incident_revision": {
           "minimum": 1,
           "type": "integer"
+        },
+        "proof_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
         }
       },
-      "required": [
-        "evidence_ids"
-      ],
       "type": "object"
     },
     "ExemptionSpec": {
@@ -202,6 +214,9 @@
     "FieldCondition": {
       "additionalProperties": false,
       "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
         "name": {
           "pattern": "^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$",
           "type": "string"
@@ -209,7 +224,9 @@
         "op": {
           "enum": [
             "present",
-            "equals"
+            "equals",
+            "contains",
+            "regex"
           ],
           "type": "string"
         },
@@ -225,6 +242,27 @@
       "required": [
         "name",
         "op"
+      ],
+      "type": "object"
+    },
+    "PathMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "op": {
+          "enum": [
+            "exact",
+            "prefix"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 1024,
+          "type": "string"
+        }
+      },
+      "required": [
+        "op",
+        "value"
       ],
       "type": "object"
     },
@@ -268,6 +306,9 @@
     "RouteSelector": {
       "additionalProperties": false,
       "properties": {
+        "path": {
+          "$ref": "#/$defs/PathMatch"
+        },
         "path_handle": {
           "pattern": "^mh_[a-z2-7]{26}$",
           "type": "string"

@@ -221,7 +221,8 @@
         },
         "profile": {
           "enum": [
-            "semantic_full"
+            "semantic_full",
+            "hit_only"
           ],
           "type": "string"
         }

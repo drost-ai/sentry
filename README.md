@@ -1,70 +1,51 @@
 # Drost Sentry
 
-Drost Sentry is a customer-deployed, near-real-time AI-directed defensive platform for web applications, owned by **Trinity Cloud Inc. dba Drost**. It observes activity, escalates evidence to AI agents, and lets those agents investigate, decide, enforce and reassess using authority delegated by the customer.
+**Drost Sentry** is a customer-deployed, wire-speed HTTP security gateway and AI-governed runtime defense platform owned by **Trinity Cloud Inc. dba Drost**. It sits inline in front of web applications to evaluate bespoke detections and virtual patches under strict mechanical safety bounds—without embedding LLM reasoning or model credentials inside the data plane.
 
-The platform is designed to support customer-built and third-party commercial agents through the same evidence and action interfaces as Drost's optional proprietary agent.
+Drost Sentry is the open-source enforcement and detection plane for **[Drost Loop](https://github.com/drost-ai/loop)**, and supports customer-built and third-party agents through the same public HTTP, schema, and MCP interfaces ([agents and MCP](docs/agents-and-mcp.md)).
 
-Delivery scope:
+Go 1.27 · Linux (`amd64` / `arm64`) and macOS (development) · Apache-2.0 ([LICENSE](LICENSE), [NOTICE](NOTICE), [LICENSING.md](LICENSING.md))
 
-- **Linux Compose (`0.5.0`):** verified single-host Docker Compose deployment (`linux/amd64`), encrypted local evidence custody with PostgreSQL 17 (`capacity-4c8g-r1`), observation-only customer sizing and capture transition, operator emergency restoration, and public agent HTTP + MCP interfaces.
-- **Kubernetes / Cloud (separate future milestone):** EKS deployment acceptance, node/runtime telemetry acceptance, sustained S3 archival, and workload containment remain outside the `0.5.0` Compose release scope.
+---
 
-Drost Sentry is licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE), [LICENSING.md](LICENSING.md)), `Copyright 2026 Trinity Cloud Inc. dba Drost`. Third-party dependencies keep their own licenses and notices ([docs/dependencies.md](docs/dependencies.md)).
+## Operating Modes
 
-Product planning is maintained locally in the ignored product-planning directory and is not included in this repository. No proprietary agent code, customer evidence, private operational configuration or prior repository history is included.
+### 1. Shield / Hit-Only Mode (`capture_mode: "hit_only"` — Default for Drost Loop)
 
-## Local platform and edge (accepted)
+Designed for immediate, low-overhead production deployment alongside [Drost Loop](https://github.com/drost-ai/loop):
 
-E01 was accepted on 2026-10-25 at implementation commit `11c93c7` after
-independent lead review. It provides a runnable local developer/evaluation
-profile. E02 was accepted on 2026-10-26 at `deed353` (runtime `7223507`)
-after independent lead review. It adds semantic HTTP/1.1 and HTTP/2 capture,
-live evidence segments, trusted-proxy attribution and origin admission,
-bounded body policies, multiple gateway instances, current-scope verification
-and an operator-controlled emergency restoration contract.
+- **Zero routine traffic storage:** Evaluates virtual patches (`gateway.request_deny`) and finding-linked custom detection rules (`POST /v1/detection-rules`) purely in memory—including bounded pre-forward body inspection (`payload_bytes.v1`)—with zero disk spool or database writes on benign requests.
+- **Sanitized route-shape telemetry:** Exposes rolling in-memory route metadata (`GET /v1/targets/{target}/route-shapes` — methods, canonical paths, status classes, query-key names; never values, headers, cookies, or bodies) so defense-synthesis agents verify route specificity without recording customer traffic.
+- **Offline predicate parity (`sentry-match`):** Ships `cmd/sentry-match` so synthesis sandboxes compile and test candidate predicates against Sentry's exact `http-canon.v1` canonicalization and RE2 complexity limits offline before rollout.
+- **Mechanical blast-radius gates:** Enforces standing-grant authority, protected-route exemptions, Impact Preview (`POST /v1/actions/preview`), `simulate`-to-`enforce` promotion, lease-bounded expiry, and out-of-band operator emergency restoration.
 
-Both acceptances cover declared local profiles. Production custody, customer
-release packaging, provider/Kubernetes deployment and AI judgment remain
-unqualified. The independent contract clients are deterministic test harnesses.
+Read [Shield Mode and Drost Loop integration](docs/shield-mode-and-loop.md) to get started.
 
-## Evidence custody (implemented; final qualification tracked)
+### 2. Full Capture & Encrypted Custody Mode (`capture_mode: "full"` — Optional)
 
-E03 adds PostgreSQL alongside the local bbolt catalog, bounded durable
-producer delivery, encrypted archive segments, local and S3/KMS adapters,
-custody-aware grants, scoped retention, independent preservation, and
-migration/backup/restore tooling. The two remaining code-review findings
-were independently verified closed at `4598492`.
+For deployments requiring deep forensic replay, compliance retention, or historical traffic-window Impact Preview:
 
-The consolidated E03 handoff at `4598492` has now been reviewed and its
-local engineering scope accepted. Actual AWS S3/KMS qualification remains
-a separate gate; local archives and protocol fixtures do not prove off-host
-AWS durability. E04 packages the platform for customer Compose applications.
+- Semantic HTTP/1.1 and HTTP/2 capture with bounded body policies ([gateway capture](docs/gateway-capture.md)).
+- Encrypted archive segments, PostgreSQL 17 or local `bbolt` catalog custody, scoped retention, and independent legal/incident holds ([custody operations](docs/custody-operations.md), [evidence storage](docs/evidence-storage.md)).
+- Observation-only workload sizing and operator-gated capture transitions ([sizing observation](docs/sizing-observation.md)).
 
-## Customer Compose preview (E04, in progress)
+---
 
-E04 turns the platform into an installable preview for an existing Docker
-Compose web application on one Linux host: verified artifacts, read-only
-discovery, typed customer profiles, a reviewed plan, an independent L4 front
-door, a pre-staged operator restoration path and public agent onboarding
-(HTTP and an MCP stdio bridge). Its scope, platforms, qualification
-applications and installation budgets were frozen before measurement.
+## Delivery Scope
 
-- [Preview contract](docs/preview-contract.md): supported and unavailable capabilities, platforms, applications, budgets and the evidence ledger (`drostctl preview contract`).
-- [Installing Drost Sentry](docs/customer-installation.md): first installation in front of a Compose application, then status, certificates, upgrades, rollback, emergency restoration, backup, retention, support and removal.
-- [Customer profile reference](docs/customer-profile-reference.md), [integration adapters](docs/adapters.md) and the [deployment-agent runbook](docs/deployment-agent-runbook.md).
-- [Release artifacts](docs/release-artifacts.md) (verification, provenance, CI and publication) and [release gates](docs/release-gates.md).
-- [Customer edge and restoration](docs/e04-edge-and-restoration.md), [agents and MCP](docs/agents-and-mcp.md).
+- **Linux Docker Compose & Standalone Gateways:** Single-host and edge-proxied Compose deployments (`sentry-frontdoor`, `sentry-gateway`, `sentry-platform`, `sentry-restoration`, `drostctl`, `sentry-mcp`, `sentry-match`) with pre-staged emergency bypass ([Installing Drost Sentry](docs/customer-installation.md), [local deployment](docs/local-deployment.md), [edge deployment](docs/edge-deployment.md)).
+- **Kubernetes / Cloud Roadmap:** Kubernetes sensor contracts ([Kubernetes sensors](docs/kubernetes-sensors.md)) and cloud archive adapters ([AWS environment plan](docs/aws-environment-plan.md)) are implemented behind explicit provider qualification gates.
 
-- [Custody operations](docs/custody-operations.md): configuration, storage and recovery.
-- [E03 qualification](docs/customer-evidence.md#early-compose-foundation): checked heads, independent review and outstanding gates.
+---
 
-- [Development](docs/development.md): build and test commands.
-- [Local deployment](docs/local-deployment.md): `drostctl local` lifecycle, native demo (`scripts/demo-native.sh`) and Linux Compose.
-- [Architecture](docs/architecture.md): components, authority and package boundaries.
-- [Capabilities](docs/capabilities.md): what is implemented, planned or unavailable.
-- [Dependencies](docs/dependencies.md) and [provenance](docs/provenance.md).
-- [Decisions](docs/decisions.md): implementation choices and items for lead review.
-- [Edge deployment](docs/edge-deployment.md): local TLS, PROXY v2 and authenticated L7 profiles.
-- [E02 qualification](docs/customer-evidence.md#early-compose-foundation): accepted edge scope, review corrections and retained limitations.
-- [E01 qualification](docs/customer-evidence.md#early-compose-foundation): integrated scenario, acceptance mapping, measured limits.
-- [Licensing status](LICENSING.md).
+## Documentation
+
+- **Shield Mode & Drost Loop:** [Shield Mode and Drost Loop integration](docs/shield-mode-and-loop.md), [actions](docs/actions.md), [detection](docs/detection.md), [gateway policies](docs/gateway-policies.md), [identity and grants](docs/identity-and-grants.md).
+- **Installation & Operations:** [Installing Drost Sentry](docs/customer-installation.md), [customer profile reference](docs/customer-profile-reference.md), [integration adapters](docs/adapters.md), [customer edge and restoration](docs/e04-edge-and-restoration.md), [recovery](docs/recovery.md).
+- **APIs & Contracts:** [Public API guide](docs/api.md), [generated API reference](docs/api-reference.md), [OpenAPI 3.1 spec](api/openapi.json), [agents and MCP](docs/agents-and-mcp.md).
+- **Architecture & Security:** [Architecture](docs/architecture.md), [capabilities](docs/capabilities.md), [decisions](docs/decisions.md), [preview contract](docs/preview-contract.md), [support matrix](docs/support-matrix.md), [supported configuration](docs/supported-configuration.md).
+- **Development & Release Custody:** [Development](docs/development.md), [release artifacts](docs/release-artifacts.md), [release gates](docs/release-gates.md), [dependencies](docs/dependencies.md), [provenance](docs/provenance.md).
+
+## License
+
+Drost Sentry is owned by **Trinity Cloud Inc. dba Drost** (`Copyright 2026 Trinity Cloud Inc. dba Drost`) and is licensed under the **Apache License, Version 2.0** ([LICENSE](LICENSE), [NOTICE](NOTICE), [LICENSING.md](LICENSING.md)). Third-party dependencies keep their own permissive licenses and notices ([docs/dependencies.md](docs/dependencies.md)).

@@ -125,6 +125,16 @@ var Routes = []Route{
 	{ID: "revokeAction", Method: "POST", Path: "/v1/actions/{action_id}/revoke", Roles: defenderRoles, Summary: "Release an owned control (or another owner's with action.release_others)", Request: RevokeRequest{}, Response: Action{}, Status: 200, Errors: errs(ErrNotFound, ErrOwnershipConflict, ErrActionState, ErrNoGrant)},
 	{ID: "verifyAction", Method: "POST", Path: "/v1/actions/{action_id}/verify", Roles: defenderRoles, Summary: "Run a fresh independent verification probe for an applied action", Response: Action{}, Status: 200, Errors: errs(ErrNotFound, ErrActionState)},
 
+	// Custom finding-linked detection rules.
+	{ID: "createDetectionRule", Method: "POST", Path: "/v1/detection-rules", Roles: defenderRoles, Summary: "Install a grant-authorized target-scoped custom detection rule", Request: DetectionRuleRequest{}, Response: DetectionRule{}, Status: 201,
+		Errors: errs(ErrCapabilityUnavailable, ErrSchemaViolation, ErrNoGrant, ErrGrantScope, ErrGrantMismatch, ErrGrantRevoked, ErrGrantExpired, ErrCapabilityNotGranted, ErrTargetOutOfScope, ErrPolicyInvalid, ErrPredicateUnsupported, ErrIdempotencyConflict)},
+	{ID: "listDetectionRules", Method: "GET", Path: "/v1/detection-rules", Roles: publicRoles, Summary: "Custom detection rules on a target in scope", Response: DetectionRuleList{}, Status: 200,
+		Query:  []QueryParamDoc{{Name: "target", Description: "Target in scope", Type: "string", Required: true}, {Name: "status", Description: "Filter by status (active or revoked)", Type: "string"}, {Name: "limit", Description: "1-200", Type: "integer"}},
+		Errors: errs(ErrTargetOutOfScope, ErrQueryTooLarge)},
+	{ID: "revokeDetectionRule", Method: "POST", Path: "/v1/detection-rules/{rule_id}/revoke", Roles: defenderRoles, Summary: "Revoke an owned custom detection rule (or another owner's with action.release_others)", Request: RevokeRequest{}, Response: DetectionRule{}, Status: 200, Errors: errs(ErrNotFound, ErrOwnershipConflict, ErrActionState, ErrNoGrant)},
+	{ID: "reportRouteShapes", Method: "POST", Path: "/v1/targets/{target}/route-shapes", Roles: []string{RoleExecutor, RoleProducer}, Summary: "Report bounded sanitized in-memory route metadata shapes observed by a gateway", Request: RouteShapeSnapshot{}, Response: RouteShapeSnapshot{}, Status: 200, Errors: errs(ErrInvalidRequest, ErrSchemaViolation, ErrTargetOutOfScope)},
+	{ID: "getRouteShapes", Method: "GET", Path: "/v1/targets/{target}/route-shapes", Roles: publicRoles, Summary: "Latest sanitized in-memory route metadata shapes for a target in scope", Response: RouteShapeSnapshot{}, Status: 200, Errors: errs(ErrInvalidRequest, ErrTargetOutOfScope)},
+
 	// Producer plane.
 	{ID: "registerEpoch", Method: "POST", Path: "/v1/producer/epochs", Roles: []string{RoleProducer}, Summary: "Register a new producer epoch", Request: ProducerEpochRequest{}, Response: ProducerEpoch{}, Status: 200, Errors: errs(ErrSchemaViolation, ErrConflict)},
 	{ID: "producerState", Method: "GET", Path: "/v1/producer/state", Roles: []string{RoleProducer}, Summary: "Committed sequences per epoch for outbox reconciliation", Response: ProducerState{}, Status: 200, Errors: errs()},

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/drost-ai/sentry/internal/contract"
+	"github.com/drost-ai/sentry/internal/httprules"
 )
 
 // RuleSetVersion identifies the rule set; it is part of every incident.
@@ -51,6 +52,9 @@ type Input struct {
 	Origin             string
 	Disposition        string
 	ResponseIncomplete bool
+	// Detections carries custom finding-linked detection rule matches
+	// evaluated at the gateway.
+	Detections []contract.DetectionMatch
 	// Sensor is set for a sensor observation (E05); the HTTP fields are
 	// then empty and the sensor rules apply.
 	Sensor *SensorInput
@@ -116,7 +120,34 @@ func Evaluate(in *Input) []Finding {
 	if f, ok := in.outputDisclosure(); ok {
 		out = append(out, f)
 	}
+	for _, dm := range in.Detections {
+		facts := []contract.Fact{
+			{Name: "custom_rule_id", Value: dm.RuleID},
+			{Name: "rule_name", Value: dm.RuleName},
+			{Name: "matched_at", Value: "gateway"},
+		}
+		if dm.ExternalFindingID != "" {
+			facts = append(facts, contract.Fact{Name: "external_finding_id", Value: dm.ExternalFindingID})
+		}
+		if dm.Indeterminate {
+			facts = append(facts, contract.Fact{Name: "indeterminate", Value: "true"})
+		}
+		out = append(out, Finding{
+			RuleID:   "custom." + dm.RuleName,
+			Version:  1,
+			Class:    dm.Class,
+			Severity: dm.Severity,
+			Facts:    facts,
+		})
+	}
 	return out
+}
+
+// MatchesRequest runs the built-in request-side HTTP detectors purely in
+// memory with no storage access. Gateways in hit_only capture mode call it so
+// built-in attack signals still trigger full capture and incident escalation.
+func MatchesRequest(rawPath string, path contract.PathResult, rawQuery string, reqBody []byte) bool {
+	return httprules.MatchesRequest(rawPath, path, rawQuery, reqBody)
 }
 
 // pathTraversal flags dot segments that climb above the root, encoded or

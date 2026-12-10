@@ -377,7 +377,8 @@
         },
         "profile": {
           "enum": [
-            "semantic_full"
+            "semantic_full",
+            "hit_only"
           ],
           "type": "string"
         }
@@ -604,6 +605,52 @@
         "outcome",
         "peer_address",
         "peer_ip"
+      ],
+      "type": "object"
+    },
+    "DetectionMatch": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "reconnaissance",
+            "attempt",
+            "consequence"
+          ],
+          "type": "string"
+        },
+        "external_finding_id": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "indeterminate": {
+          "type": "boolean"
+        },
+        "rule_id": {
+          "pattern": "^dr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "rule_name": {
+          "pattern": "^[a-z][a-z0-9_.]{1,55}$",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "indeterminate",
+        "rule_id",
+        "rule_name",
+        "severity"
       ],
       "type": "object"
     },
@@ -1022,6 +1069,13 @@
             "drost.sentry.http-canon.v1"
           ],
           "type": "string"
+        },
+        "detections": {
+          "items": {
+            "$ref": "#/$defs/DetectionMatch"
+          },
+          "maxItems": 64,
+          "type": "array"
         },
         "disposition": {
           "enum": [

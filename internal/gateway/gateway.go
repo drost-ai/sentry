@@ -99,6 +99,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	ccfg := capture.Config{
 		Upstream:         cfg.Upstream,
 		FailurePolicy:    cfg.CaptureFailurePolicy,
+		CaptureMode:      cfg.CaptureMode,
 		DrainTimeout:     time.Duration(cfg.Limits.DrainTimeoutMS) * time.Millisecond,
 		DrainMaxBytes:    cfg.Limits.DrainMaxBytes,
 		DenyDrainBytes:   cfg.Limits.DenyDrainBytes,
@@ -110,7 +111,11 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 	}
 	ccfg.TrustRule, ccfg.TrustRevision = cfg.TrustRule()
 	ccfg.Live = liveConfig(cfg)
-	ccfg.CapturePolicy = contract.CapturePolicyRef{Profile: "semantic_full", FailurePolicy: cfg.CaptureFailurePolicy, Digest: capture.PolicyDigest(ccfg)}
+	profile := "semantic_full"
+	if cfg.CaptureMode == capture.CaptureModeHitOnly {
+		profile = capture.CaptureModeHitOnly
+	}
+	ccfg.CapturePolicy = contract.CapturePolicyRef{Profile: profile, FailurePolicy: cfg.CaptureFailurePolicy, Digest: capture.PolicyDigest(ccfg)}
 	sp, err := spool.Open(spool.Options{
 		Dir: cfg.Path(cfg.StateDir), KeyFile: cfg.Path(cfg.SpoolKeyFile), Installation: cfg.Installation,
 		Target: cfg.Target, Producer: cfg.Producer, MaxBytes: cfg.Limits.MaxSpoolBytes, CapturePolicy: ccfg.CapturePolicy,
@@ -190,6 +195,7 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		}
 		mw.SetDecider(g.Executor)
 		g.AddBackground(g.Executor.Run)
+		g.AddBackground(g.runRouteShapeReporter)
 	}
 	if cfg.ProbeKeyFile != "" {
 		probeKey, err := seal.LoadKeyFile(cfg.Path(cfg.ProbeKeyFile))

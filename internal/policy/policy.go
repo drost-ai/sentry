@@ -15,7 +15,9 @@ import (
 	"encoding/hex"
 	"net/http"
 	"net/netip"
+	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
@@ -216,7 +218,7 @@ func headerMatches(c *contract.CompiledCondition, h http.Header) bool {
 		return true
 	}
 	for _, v := range values {
-		if digestEquals(c, v) {
+		if conditionValueMatches(c, v) {
 			return true
 		}
 	}
@@ -228,11 +230,73 @@ func queryMatches(c *contract.CompiledCondition, params []contract.QueryParam) b
 		if p.Name != c.Name {
 			continue
 		}
-		if c.Op == "present" || digestEquals(c, p.Value) {
+		if c.Op == "present" || conditionValueMatches(c, p.Value) {
 			return true
 		}
 	}
 	return false
+}
+
+func conditionValueMatches(c *contract.CompiledCondition, value string) bool {
+	switch c.Op {
+	case "equals_digest":
+		return digestEquals(c, value)
+	case "contains":
+		if c.CaseInsensitive {
+			return strings.Contains(asciiLowerStr(value), asciiLowerStr(c.Value))
+		}
+		return strings.Contains(value, c.Value)
+	case "regex":
+		re, err := fieldRegexFor(c.Value, c.CaseInsensitive)
+		if err != nil {
+			return false
+		}
+		return re.MatchString(value)
+	default:
+		return false
+	}
+}
+
+func asciiLowerStr(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		b.WriteByte(c)
+	}
+	return b.String()
+}
+
+var fieldRegexCache = struct {
+	sync.Mutex
+	m map[string]*regexp.Regexp
+}{m: map[string]*regexp.Regexp{}}
+
+func fieldRegexFor(pattern string, caseInsensitive bool) (*regexp.Regexp, error) {
+	expr := pattern
+	if caseInsensitive {
+		expr = "(?i)" + pattern
+	}
+	fieldRegexCache.Lock()
+	re := fieldRegexCache.m[expr]
+	fieldRegexCache.Unlock()
+	if re != nil {
+		return re, nil
+	}
+	re, err := regexp.Compile(expr)
+	if err != nil {
+		return nil, err
+	}
+	fieldRegexCache.Lock()
+	if len(fieldRegexCache.m) >= 512 {
+		clear(fieldRegexCache.m)
+	}
+	fieldRegexCache.m[expr] = re
+	fieldRegexCache.Unlock()
+	return re, nil
 }
 
 // Digest is the compiled form of an equality literal: SHA-256 over the

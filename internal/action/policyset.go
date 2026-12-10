@@ -427,6 +427,11 @@ func (s *Service) PolicySet(target string) (contract.PolicySet, error) {
 			}
 		}
 		sort.Slice(out.Policies, func(i, j int) bool { return out.Policies[i].PolicyID < out.Policies[j].PolicyID })
+		if rules, err := s.activeDetectionRules(tx, target, cfg, now); err != nil {
+			return err
+		} else if len(rules) > 0 {
+			out.DetectionRules = rules
+		}
 		return nil
 	})
 	if err == nil {

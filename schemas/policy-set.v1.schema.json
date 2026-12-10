@@ -60,6 +60,9 @@
     "CompiledCondition": {
       "additionalProperties": false,
       "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
         "digest": {
           "pattern": "^[0-9a-f]{64}$",
           "type": "string"
@@ -71,18 +74,75 @@
         "op": {
           "enum": [
             "present",
-            "equals_digest"
+            "equals_digest",
+            "contains",
+            "regex"
           ],
           "type": "string"
         },
         "salt": {
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
+        },
+        "value": {
+          "maxLength": 256,
+          "type": "string"
         }
       },
       "required": [
         "name",
         "op"
+      ],
+      "type": "object"
+    },
+    "CompiledDetectionRule": {
+      "additionalProperties": false,
+      "properties": {
+        "class": {
+          "enum": [
+            "reconnaissance",
+            "attempt",
+            "consequence"
+          ],
+          "type": "string"
+        },
+        "external_finding_id": {
+          "maxLength": 128,
+          "type": "string"
+        },
+        "match": {
+          "$ref": "#/$defs/CompiledMatch"
+        },
+        "rule_id": {
+          "pattern": "^dr_[a-z2-7]{26}$",
+          "type": "string"
+        },
+        "rule_name": {
+          "pattern": "^[a-z][a-z0-9_.]{1,55}$",
+          "type": "string"
+        },
+        "severity": {
+          "enum": [
+            "info",
+            "low",
+            "medium",
+            "high",
+            "critical"
+          ],
+          "type": "string"
+        },
+        "target": {
+          "pattern": "^[a-z0-9][a-z0-9-]{0,62}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "class",
+        "match",
+        "rule_id",
+        "rule_name",
+        "severity",
+        "target"
       ],
       "type": "object"
     },
@@ -288,6 +348,13 @@
     "PolicySet": {
       "additionalProperties": false,
       "properties": {
+        "detection_rules": {
+          "items": {
+            "$ref": "#/$defs/CompiledDetectionRule"
+          },
+          "maxItems": 256,
+          "type": "array"
+        },
         "format": {
           "enum": [
             "drost.sentry.policy-set.v1"

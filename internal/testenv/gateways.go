@@ -58,7 +58,7 @@ func (e *Env) AddGateway(name string, mutate func(*gateway.Config)) *ExtraGatewa
 		Listen: "127.0.0.1:18000", Upstream: "http://" + e.FixtureAddr, PlatformURL: e.PlatformURL(), StateDir: name + "-state",
 		SpoolKeyFile: "secrets/" + name + "-spool.key", ProducerTokenFile: "secrets/" + name + "-producer.token",
 		ExecutorTokenFile: "secrets/" + name + "-executor.token", ProbeKeyFile: "secrets/probe.key",
-		CaptureFailurePolicy: e.Opts.FailurePolicy, Limits: e.Opts.GatewayLimits,
+		CaptureFailurePolicy: e.Opts.FailurePolicy, CaptureMode: e.Opts.CaptureMode, Limits: e.Opts.GatewayLimits,
 	}
 	if mutate != nil {
 		mutate(g.Cfg)

@@ -32,6 +32,6 @@ Seeded-debt tests at the same source reached 1,104/s with diagnostics and 1,095/
 - Repeated reserve and at least 30-minute/two-history-cycle measurements on fresh and genuinely aged catalogs exceeding assigned memory, with all maintenance and operational reads active, overload/burst/debt recovery and worker/restart/restore faults. Qualify actual durable completion, not before-commit timestamps. Neither short screens nor smaller bookkeeping counts discharge this.
 - Final current-source compatibility/race/PostgreSQL/fuzz/vulnerability/exclusion checks, implementation/model mapping and lead review. E03/E05/provider/release work stays separately open.
 
-Only the dedicated Sentry VPS is used. example-app/Aurora/AWS/EKS are outside scope. Preserve all run directories and existing resources; no cleanup, merge, push or publication follows from this epic. The old `fv-collector-20261106i` is terminal failed and must never be restarted from its stale historical launch label.
+Only the dedicated qualification host is used; cloud provider and live application environments are outside scope.The [assurance map](e08-assurance.md) states scope and limits.
 
 The opt-in single-writer admission experiment passed affected default/PostgreSQL race suites and bounded models, with preference/hint negative controls. It keeps FIFO defaults and current transaction/protection rules. Capacity evidence is still pending; [details](../catalog-admission.md).

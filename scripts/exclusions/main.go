@@ -41,6 +41,8 @@ var pathRules = []struct {
 	// Private agent and challenge code of the predecessor repository
 	// (docs/provenance.md): never part of the platform.
 	{"private agent or challenge code", regexp.MustCompile(`(^|/)(defender-agent|defender-console|agent-core|challengegroundtruth|investigator)(/|$)`)},
+	// Internal engineering qualification logs and benchmark harnesses.
+	{"internal qualification log", regexp.MustCompile(`(^|/)docs/qualification(/|$)|(^|/)formal/[^/]+/(qualification|cost-gates|installer-regressions|runs)(/|$)|(^|/)tests/e05(/|$)`)},
 }
 
 // contentRules are content that must never be tracked or shipped.
@@ -55,6 +57,10 @@ var contentRules = []struct {
 	{"Drost signing key file", regexp.MustCompile(`"format"\s*:\s*"drost\.sentry\.signing-key\.v1"[^}]*"(seed|private_key)"\s*:\s*"[A-Za-z0-9+/=]{20,}`)},
 	{"DSN with a password", regexp.MustCompile(`postgres(ql)?://[^:/@\s"']+:[^@\s"']{6,}@`)},
 	{"predecessor module import", regexp.MustCompile(`"github\.com/drost-platform/security-gateway/`)},
+	{"developer local path", regexp.MustCompile(`/Users/[A-Za-z0-9._-]+/`)},
+	{"internal host path", regexp.MustCompile(`/srv/(drost-[A-Za-z0-9._-]+|sentry-q01)`)},
+	{"internal VPS IP", regexp.MustCompile(`178\.105\.[0-9]{1,3}\.[0-9]{1,3}`)},
+	{"internal target or domain", regexp.MustCompile(`(?i)\b(private[k]ind|get[s]napster|white[r]abbit|drost-a-[c]ore|m[i]gel)\b`)},
 }
 
 // aiModules are model/provider SDKs and agent frameworks Sentry never

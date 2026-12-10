@@ -16,4 +16,4 @@ These selected parameterized obligations are **not a full inductive safety theor
 
 The model exposed the need to extract a citation created after raw retirement again at derived retirement; that case is a real implementation regression test. Source summaries represent bounds; the source-floor guard does not infer exact membership from them. Group validation is performed from transactional summaries maintained when work/protection is created, rather than by scanning ordinary members during retirement.
 
-Results: [group formal run](../../docs/qualification/e08-runs/group-formal/results.json). Throughput and whole-implementation qualification remain separate epic gates.
+Throughput and whole-implementation qualification remain separate epic gates.
