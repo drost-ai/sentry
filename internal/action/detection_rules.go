@@ -173,6 +173,14 @@ func (s *Service) CreateDetectionRule(p contract.Principal, req contract.Detecti
 		if err != nil {
 			return err
 		}
+		extFindings, apiValidateErr := req.ResolvedExternalFindings()
+		if apiValidateErr != nil {
+			return contract.Errorf(contract.ErrCitationInvalid, "%s", apiValidateErr.Error())
+		}
+		primaryFinding, primaryDigest := req.ExternalFindingID, req.ProofDigest
+		if primaryFinding == "" && len(extFindings) > 0 {
+			primaryFinding, primaryDigest = extFindings[0].ExternalFindingID, extFindings[0].ProofDigest
+		}
 		rec := &detectionRuleRecord{
 			DetectionRule: contract.DetectionRule{
 				Format:            contract.FormatDetectionRule,
@@ -182,8 +190,9 @@ func (s *Service) CreateDetectionRule(p contract.Principal, req contract.Detecti
 				GrantID:           grant.GrantID,
 				GrantRevision:     grant.Revision,
 				RuleName:          req.RuleName,
-				ExternalFindingID: req.ExternalFindingID,
-				ProofDigest:       req.ProofDigest,
+				ExternalFindingID: primaryFinding,
+				ProofDigest:       primaryDigest,
+				ExternalFindings:  extFindings,
 				Severity:          req.Severity,
 				Class:             req.Class,
 				Status:            "active",
@@ -343,14 +352,19 @@ func (s *Service) activeDetectionRules(tx *store.Tx, target string, cfg contract
 				return nil
 			}
 		}
+		extIDs := contract.ExternalFindingIDsOf(rec.ExternalFindings)
+		if len(extIDs) == 0 && rec.ExternalFindingID != "" {
+			extIDs = []string{rec.ExternalFindingID}
+		}
 		out = append(out, contract.CompiledDetectionRule{
-			RuleID:            rec.RuleID,
-			RuleName:          rec.RuleName,
-			Target:            rec.Target,
-			ExternalFindingID: rec.ExternalFindingID,
-			Severity:          rec.Severity,
-			Class:             rec.Class,
-			Match:             compiled,
+			RuleID:             rec.RuleID,
+			RuleName:           rec.RuleName,
+			Target:             rec.Target,
+			ExternalFindingID:  rec.ExternalFindingID,
+			ExternalFindingIDs: extIDs,
+			Severity:           rec.Severity,
+			Class:              rec.Class,
+			Match:              compiled,
 		})
 		return nil
 	})

@@ -25,20 +25,27 @@ func ValidDetectionRuleName(s string) bool { return detectionRuleNameRE.MatchStr
 // detection rules never block traffic; they evaluate in memory at the gateway
 // and emit incidents/escalations on the platform when matched.
 type DetectionRuleRequest struct {
-	Format            string           `json:"format" schema:"enum=drost.sentry.detection-rule-request.v1"`
-	Target            string           `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	GrantID           string           `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
-	GrantRevision     int              `json:"grant_revision" schema:"min=1"`
-	RuleName          string           `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
-	ExternalFindingID string           `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	ProofDigest       string           `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
-	Severity          string           `json:"severity" schema:"enum=info|low|medium|high|critical"`
-	Class             string           `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
-	Predicate         RequestPredicate `json:"predicate"`
-	Reason            string           `json:"reason" schema:"minLength=1;maxLength=1024"`
-	IdempotencyKey    string           `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
-	AgentName         string           `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
-	AgentVersion      string           `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
+	Format            string                    `json:"format" schema:"enum=drost.sentry.detection-rule-request.v1"`
+	Target            string                    `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	GrantID           string                    `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision     int                       `json:"grant_revision" schema:"min=1"`
+	RuleName          string                    `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
+	ExternalFindingID string                    `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ProofDigest       string                    `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	ExternalFindings  []ExternalFindingCitation `json:"external_findings,omitempty" schema:"maxItems=32"`
+	Severity          string                    `json:"severity" schema:"enum=info|low|medium|high|critical"`
+	Class             string                    `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
+	Predicate         RequestPredicate          `json:"predicate"`
+	Reason            string                    `json:"reason" schema:"minLength=1;maxLength=1024"`
+	IdempotencyKey    string                    `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
+	AgentName         string                    `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
+	AgentVersion      string                    `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
+}
+
+// ResolvedExternalFindings returns the canonical validated external finding
+// citations carried on the detection rule request.
+func (r *DetectionRuleRequest) ResolvedExternalFindings() ([]ExternalFindingCitation, error) {
+	return NormalizeExternalFindings(r.ExternalFindingID, r.ProofDigest, r.ExternalFindings)
 }
 
 // Validate checks semantic constraints of a custom detection rule request.
@@ -49,24 +56,23 @@ func (r *DetectionRuleRequest) Validate() error {
 	if err := r.Predicate.Validate(); err != nil {
 		return err
 	}
-	if (r.ExternalFindingID == "") != (r.ProofDigest == "") {
-		return errors.New("external_finding_id and proof_digest must be given together")
-	}
-	return nil
+	_, err := r.ResolvedExternalFindings()
+	return err
 }
 
 // DetectionRule is a persisted custom detection rule record.
 type DetectionRule struct {
-	Format            string           `json:"format" schema:"enum=drost.sentry.detection-rule.v1"`
-	RuleID            string           `json:"rule_id" schema:"pattern=^dr_[a-z2-7]{26}$"`
-	Target            string           `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Owner             string           `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	GrantID           string           `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
-	GrantRevision     int              `json:"grant_revision" schema:"min=1"`
-	RuleName          string           `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
-	ExternalFindingID string           `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	ProofDigest       string           `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
-	Severity          string           `json:"severity" schema:"enum=info|low|medium|high|critical"`
+	Format            string                    `json:"format" schema:"enum=drost.sentry.detection-rule.v1"`
+	RuleID            string                    `json:"rule_id" schema:"pattern=^dr_[a-z2-7]{26}$"`
+	Target            string                    `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Owner             string                    `json:"owner" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	GrantID           string                    `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision     int                       `json:"grant_revision" schema:"min=1"`
+	RuleName          string                    `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
+	ExternalFindingID string                    `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ProofDigest       string                    `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	ExternalFindings  []ExternalFindingCitation `json:"external_findings,omitempty" schema:"maxItems=32"`
+	Severity          string                    `json:"severity" schema:"enum=info|low|medium|high|critical"`
 	Class             string           `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
 	Status            string           `json:"status" schema:"enum=active|revoked"`
 	Predicate         RequestPredicate `json:"predicate"`
@@ -87,13 +93,14 @@ type DetectionRuleList struct {
 // CompiledDetectionRule is the gateway-side form of an active custom detection
 // rule distributed inside PolicySet.
 type CompiledDetectionRule struct {
-	RuleID            string        `json:"rule_id" schema:"pattern=^dr_[a-z2-7]{26}$"`
-	RuleName          string        `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
-	Target            string        `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	ExternalFindingID string        `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	Severity          string        `json:"severity" schema:"enum=info|low|medium|high|critical"`
-	Class             string        `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
-	Match             CompiledMatch `json:"match"`
+	RuleID             string        `json:"rule_id" schema:"pattern=^dr_[a-z2-7]{26}$"`
+	RuleName           string        `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
+	Target             string        `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	ExternalFindingID  string        `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ExternalFindingIDs []string      `json:"external_finding_ids,omitempty" schema:"maxItems=32;itemMaxLength=128"`
+	Severity           string        `json:"severity" schema:"enum=info|low|medium|high|critical"`
+	Class              string        `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
+	Match              CompiledMatch `json:"match"`
 }
 
 // Validate checks a compiled detection rule before gateway installation.
@@ -124,10 +131,11 @@ func (r *CompiledDetectionRule) Validate() error {
 // gateway. Detection rules never block traffic; they ensure hit-only capture
 // and feed finding-linked signals into platform incident escalation.
 type DetectionMatch struct {
-	RuleID            string `json:"rule_id" schema:"pattern=^dr_[a-z2-7]{26}$"`
-	RuleName          string `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
-	ExternalFindingID string `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	Severity          string `json:"severity" schema:"enum=info|low|medium|high|critical"`
-	Class             string `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
-	Indeterminate     bool   `json:"indeterminate"`
+	RuleID             string   `json:"rule_id" schema:"pattern=^dr_[a-z2-7]{26}$"`
+	RuleName           string   `json:"rule_name" schema:"pattern=^[a-z][a-z0-9_.]{1,55}$"`
+	ExternalFindingID  string   `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ExternalFindingIDs []string `json:"external_finding_ids,omitempty" schema:"maxItems=32;itemMaxLength=128"`
+	Severity           string   `json:"severity" schema:"enum=info|low|medium|high|critical"`
+	Class              string   `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
+	Indeterminate      bool     `json:"indeterminate"`
 }

@@ -126,8 +126,16 @@ func Evaluate(in *Input) []Finding {
 			{Name: "rule_name", Value: dm.RuleName},
 			{Name: "matched_at", Value: "gateway"},
 		}
-		if dm.ExternalFindingID != "" {
-			facts = append(facts, contract.Fact{Name: "external_finding_id", Value: dm.ExternalFindingID})
+		findingIDs := dm.ExternalFindingIDs
+		if len(findingIDs) == 0 && dm.ExternalFindingID != "" {
+			findingIDs = []string{dm.ExternalFindingID}
+		}
+		seenFinding := map[string]bool{}
+		for _, fid := range findingIDs {
+			if fid != "" && !seenFinding[fid] {
+				seenFinding[fid] = true
+				facts = append(facts, contract.Fact{Name: "external_finding_id", Value: fid})
+			}
 		}
 		if dm.Indeterminate {
 			facts = append(facts, contract.Fact{Name: "indeterminate", Value: "true"})

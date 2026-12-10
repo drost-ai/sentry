@@ -323,14 +323,98 @@ func validateConditions(kind string, conds []FieldCondition, validName func(stri
 	return nil
 }
 
+var proofDigestRE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+// ExternalFindingCitation binds an external finding identifier to the SHA-256
+// digest of its machine-readable proof record.
+type ExternalFindingCitation struct {
+	ExternalFindingID string `json:"external_finding_id" schema:"minLength=1;maxLength=128"`
+	ProofDigest       string `json:"proof_digest" schema:"pattern=^[0-9a-f]{64}$"`
+}
+
+// NormalizeExternalFindings validates and merges singular (primaryID,
+// primaryDigest) and plural external_findings citations into a canonical,
+// deduplicated list preserving caller order.
+func NormalizeExternalFindings(primaryID, primaryDigest string, list []ExternalFindingCitation) ([]ExternalFindingCitation, error) {
+	if (primaryID == "") != (primaryDigest == "") {
+		return nil, errors.New("external_finding_id and proof_digest must be given together")
+	}
+	if len(list) > 32 {
+		return nil, errors.New("external_findings allows at most 32 entries")
+	}
+	var out []ExternalFindingCitation
+	seen := make(map[string]string, len(list)+1)
+	add := func(id, digest string) error {
+		if id == "" || len(id) > 128 {
+			return errors.New("external_finding_id must be 1 to 128 bytes")
+		}
+		if !proofDigestRE.MatchString(digest) {
+			return fmt.Errorf("proof_digest for %q must be 64 lowercase hex characters", id)
+		}
+		if prev, ok := seen[id]; ok {
+			if prev != digest {
+				return fmt.Errorf("conflicting proof_digest values for external_finding_id %q", id)
+			}
+			return nil
+		}
+		seen[id] = digest
+		out = append(out, ExternalFindingCitation{ExternalFindingID: id, ProofDigest: digest})
+		return nil
+	}
+	if primaryID != "" && len(list) == 0 {
+		if err := add(primaryID, primaryDigest); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+	for _, item := range list {
+		if err := add(item.ExternalFindingID, item.ProofDigest); err != nil {
+			return nil, err
+		}
+	}
+	if primaryID != "" {
+		if prev, ok := seen[primaryID]; ok {
+			if prev != primaryDigest {
+				return nil, fmt.Errorf("conflicting proof_digest values for external_finding_id %q", primaryID)
+			}
+		} else {
+			if len(out) >= 32 {
+				return nil, errors.New("external_findings allows at most 32 entries")
+			}
+			out = append([]ExternalFindingCitation{{ExternalFindingID: primaryID, ProofDigest: primaryDigest}}, out...)
+		}
+	}
+	return out, nil
+}
+
+// ExternalFindingIDsOf extracts the ordered finding IDs from citations.
+func ExternalFindingIDsOf(list []ExternalFindingCitation) []string {
+	if len(list) == 0 {
+		return nil
+	}
+	ids := make([]string, len(list))
+	for i, c := range list {
+		ids[i] = c.ExternalFindingID
+	}
+	return ids
+}
+
 // Citations bind an action or assessment to platform evidence, or (for v2
-// actions under action.citation.external_proof) to an external finding proof.
+// actions under action.citation.external_proof) to one or more external
+// finding proofs covered by the control.
 type Citations struct {
-	IncidentID        string   `json:"incident_id,omitempty" schema:"pattern=^in_[a-z2-7]{26}$"`
-	IncidentRevision  int      `json:"incident_revision,omitempty" schema:"min=1"`
-	EvidenceIDs       []string `json:"evidence_ids,omitempty" schema:"maxItems=32;itemPattern=^ev1_[0-9a-f]{32}$"`
-	ExternalFindingID string   `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	ProofDigest       string   `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	IncidentID        string                    `json:"incident_id,omitempty" schema:"pattern=^in_[a-z2-7]{26}$"`
+	IncidentRevision  int                       `json:"incident_revision,omitempty" schema:"min=1"`
+	EvidenceIDs       []string                  `json:"evidence_ids,omitempty" schema:"maxItems=32;itemPattern=^ev1_[0-9a-f]{32}$"`
+	ExternalFindingID string                    `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ProofDigest       string                    `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
+	ExternalFindings  []ExternalFindingCitation `json:"external_findings,omitempty" schema:"maxItems=32"`
+}
+
+// ResolvedExternalFindings returns the validated canonical list of external
+// finding citations carried on c.
+func (c *Citations) ResolvedExternalFindings() ([]ExternalFindingCitation, error) {
+	return NormalizeExternalFindings(c.ExternalFindingID, c.ProofDigest, c.ExternalFindings)
 }
 
 // ExemptionSpec carves an owned exception out of one specific Sentry deny
@@ -362,10 +446,11 @@ type ActionRequest struct {
 	Renews            string            `json:"renews,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
 	Deny              *RequestPredicate `json:"deny,omitempty"`
 	Exemption         *ExemptionSpec    `json:"exemption,omitempty"`
-	AgentName         string            `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
-	AgentVersion      string            `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
-	ExternalFindingID string            `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	LoopRunID         string            `json:"loop_run_id,omitempty" schema:"maxLength=128"`
+	AgentName          string            `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
+	AgentVersion       string            `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
+	ExternalFindingID  string            `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ExternalFindingIDs []string          `json:"external_finding_ids,omitempty" schema:"maxItems=32;itemMaxLength=128"`
+	LoopRunID          string            `json:"loop_run_id,omitempty" schema:"maxLength=128"`
 }
 
 // Validate performs cross-field checks of the variant structure.
@@ -374,7 +459,7 @@ func (r *ActionRequest) Validate() error {
 		if p := r.Predicate(); p != nil && p.UsesV2() {
 			return errors.New("source, body, path and substring/regex clauses require action-request v2")
 		}
-		if r.Citations.ExternalFindingID != "" || r.Citations.ProofDigest != "" || r.ExternalFindingID != "" || r.LoopRunID != "" {
+		if r.Citations.ExternalFindingID != "" || r.Citations.ProofDigest != "" || len(r.Citations.ExternalFindings) > 0 || r.ExternalFindingID != "" || len(r.ExternalFindingIDs) > 0 || r.LoopRunID != "" {
 			return errors.New("external finding metadata and citations require action-request v2")
 		}
 	}
@@ -399,14 +484,18 @@ func (r *ActionRequest) Validate() error {
 	if (r.Citations.IncidentID == "") != (r.Citations.IncidentRevision == 0) {
 		return errors.New("citations.incident_id and incident_revision must be given together")
 	}
-	if (r.Citations.ExternalFindingID == "") != (r.Citations.ProofDigest == "") {
-		return errors.New("citations.external_finding_id and proof_digest must be given together")
+	extFindings, err := r.Citations.ResolvedExternalFindings()
+	if err != nil {
+		return fmt.Errorf("citations: %w", err)
 	}
-	if len(r.Citations.EvidenceIDs) == 0 && r.Citations.ExternalFindingID == "" {
-		return errors.New("citations require at least one evidence_id or external_finding_id with proof_digest")
+	if len(r.Citations.EvidenceIDs) == 0 && len(extFindings) == 0 {
+		return errors.New("citations require at least one evidence_id or external finding with proof_digest")
 	}
 	if len(r.Citations.EvidenceIDs) == 0 && r.Citations.IncidentID != "" {
 		return errors.New("citing an incident requires at least one evidence_id")
+	}
+	if err := uniqueStrings("external_finding_ids", r.ExternalFindingIDs); err != nil {
+		return err
 	}
 	return uniqueStrings("citations.evidence_ids", r.Citations.EvidenceIDs)
 }
@@ -601,10 +690,12 @@ type Action struct {
 	SupersededVerification *Verification `json:"superseded_verification,omitempty"`
 	RevokedBy              string        `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
 	EndReason              string        `json:"end_reason,omitempty" schema:"maxLength=256"`
-	SupersededBy           string        `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	ExternalFindingID      string        `json:"external_finding_id,omitempty" schema:"maxLength=128"`
-	LoopRunID              string        `json:"loop_run_id,omitempty" schema:"maxLength=128"`
-	ClaimNotice            string        `json:"claim_notice" schema:"maxLength=256"`
+	SupersededBy           string                    `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	ExternalFindingID      string                    `json:"external_finding_id,omitempty" schema:"maxLength=128"`
+	ExternalFindingIDs     []string                  `json:"external_finding_ids,omitempty" schema:"maxItems=32;itemMaxLength=128"`
+	ExternalFindings       []ExternalFindingCitation `json:"external_findings,omitempty" schema:"maxItems=32"`
+	LoopRunID              string                    `json:"loop_run_id,omitempty" schema:"maxLength=128"`
+	ClaimNotice            string                    `json:"claim_notice" schema:"maxLength=256"`
 	Rollout                *Rollout      `json:"rollout,omitempty"`
 }
 

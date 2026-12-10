@@ -110,6 +110,14 @@
           "maxLength": 128,
           "type": "string"
         },
+        "external_finding_ids": {
+          "items": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "match": {
           "$ref": "#/$defs/CompiledMatch"
         },

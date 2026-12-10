@@ -415,12 +415,13 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 		}
 		if matched {
 			d.Detections = append(d.Detections, contract.DetectionMatch{
-				RuleID:            dr.RuleID,
-				RuleName:          dr.RuleName,
-				ExternalFindingID: dr.ExternalFindingID,
-				Severity:          dr.Severity,
-				Class:             dr.Class,
-				Indeterminate:     ind,
+				RuleID:             dr.RuleID,
+				RuleName:           dr.RuleName,
+				ExternalFindingID:  dr.ExternalFindingID,
+				ExternalFindingIDs: append([]string(nil), dr.ExternalFindingIDs...),
+				Severity:           dr.Severity,
+				Class:              dr.Class,
+				Indeterminate:      ind,
 			})
 		}
 	}

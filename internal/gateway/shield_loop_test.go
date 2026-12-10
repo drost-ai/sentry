@@ -124,6 +124,13 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 	sum := sha256.Sum256([]byte("drost.loop.exploit-proof.v1:sqli-demo"))
 	proofDigest := hex.EncodeToString(sum[:])
 
+	sum2 := sha256.Sum256([]byte("drost.loop.exploit-proof.v1:F-001b"))
+	proofDigest2 := hex.EncodeToString(sum2[:])
+	multiCitations := []contract.ExternalFindingCitation{
+		{ExternalFindingID: "fn_sqli_demo_001", ProofDigest: proofDigest},
+		{ExternalFindingID: "fn_sqli_demo_001b", ProofDigest: proofDigest2},
+	}
+
 	ruleReq := contract.DetectionRuleRequest{
 		Format:            contract.FormatDetectionRuleRequest,
 		Target:            "demo-web",
@@ -132,6 +139,7 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 		RuleName:          "loop_sqli_filter",
 		ExternalFindingID: "fn_sqli_demo_001",
 		ProofDigest:       proofDigest,
+		ExternalFindings:  multiCitations,
 		Severity:          "high",
 		Class:             contract.ClassAttempt,
 		Predicate: contract.RequestPredicate{
@@ -189,7 +197,7 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 	if status := doStatus(t, env.Client("defender"), "POST", "/v1/detection-rules", ruleReq, &rule); status != http.StatusCreated {
 		t.Fatalf("create detection rule: want 201, got %d", status)
 	}
-	if rule.Status != "active" || rule.ExternalFindingID != "fn_sqli_demo_001" {
+	if rule.Status != "active" || rule.ExternalFindingID != "fn_sqli_demo_001" || len(rule.ExternalFindings) != 2 || rule.ExternalFindings[1].ExternalFindingID != "fn_sqli_demo_001b" {
 		t.Fatalf("unexpected detection rule: %+v", rule)
 	}
 
@@ -215,7 +223,7 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 
 	// Wait for detector to process and raise an incident citing custom.loop-sqli-filter.
 	deadline := time.Now().Add(10 * time.Second)
-	var foundCustomIncident bool
+	var foundF1, foundF2 bool
 	for time.Now().Before(deadline) {
 		var list contract.IncidentList
 		if err := env.Client("defender").Do(context.Background(), "GET", "/v1/incidents?target=demo-web", nil, &list); err == nil && len(list.Incidents) > 0 {
@@ -225,20 +233,23 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 					if sig.RuleID == "custom.loop_sqli_filter" {
 						for _, f := range sig.Facts {
 							if f.Name == "external_finding_id" && f.Value == "fn_sqli_demo_001" {
-								foundCustomIncident = true
+								foundF1 = true
+							}
+							if f.Name == "external_finding_id" && f.Value == "fn_sqli_demo_001b" {
+								foundF2 = true
 							}
 						}
 					}
 				}
 			}
 		}
-		if foundCustomIncident {
+		if foundF1 && foundF2 {
 			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if !foundCustomIncident {
-		t.Fatal("expected incident with custom.loop-sqli-filter and external_finding_id=fn_sqli_demo_001")
+	if !foundF1 || !foundF2 {
+		t.Fatalf("expected incident with custom.loop_sqli_filter and both external_finding_id facts (got f1=%v f2=%v)", foundF1, foundF2)
 	}
 
 	// 4. Virtual patch with Route.Path + query.regex + ExternalProofCitation (simulate -> enforce).
@@ -268,14 +279,14 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 		GrantID:           ungrantedGrant.GrantID,
 		GrantRevision:     ungrantedGrant.Revision,
 		PreviewID:         preview.PreviewID,
-		Citations:         contract.Citations{ExternalFindingID: "fn_sqli_demo_001", ProofDigest: proofDigest},
-		Reason:            "Attempt external citation without capability",
-		IdempotencyKey:    "loop-patch-denied-cap-001",
-		Deny:              patchPred,
-		AgentName:         "drost-synthesizer",
-		AgentVersion:      "0.1.0",
-		ExternalFindingID: "fn_sqli_demo_001",
-		LoopRunID:         "loop_run_001",
+		Citations:          contract.Citations{ExternalFindings: multiCitations},
+		Reason:             "Attempt external citation without capability",
+		IdempotencyKey:     "loop-patch-denied-cap-001",
+		Deny:               patchPred,
+		AgentName:          "drost-synthesizer",
+		AgentVersion:       "0.1.0",
+		ExternalFindingIDs: []string{"fn_sqli_demo_001", "fn_sqli_demo_001b"},
+		LoopRunID:          "loop_run_001",
 	}
 	if status := doStatus(t, env.Client("defender"), "POST", "/v1/actions", denyWithoutCap, nil); status != http.StatusForbidden {
 		t.Fatalf("external proof citation without capability: want 403, got %d", status)
@@ -308,8 +319,8 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 	if status := doStatus(t, env.Client("defender"), "POST", "/v1/actions", enforceReq, &enforced); status != http.StatusCreated {
 		t.Fatalf("create enforce virtual patch: want 201, got %d", status)
 	}
-	if enforced.ExternalFindingID != "fn_sqli_demo_001" || enforced.LoopRunID != "loop_run_001" {
-		t.Fatalf("expected finding/loop metadata on action, got %+v", enforced)
+	if enforced.ExternalFindingID != "fn_sqli_demo_001" || len(enforced.ExternalFindings) != 2 || len(enforced.ExternalFindingIDs) != 2 || enforced.LoopRunID != "loop_run_001" {
+		t.Fatalf("expected multi-finding/loop metadata on action, got %+v", enforced)
 	}
 	waitPolicyRev(t, env, revBeforeEnforce+1)
 

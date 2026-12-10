@@ -29,6 +29,14 @@
           "maxLength": 128,
           "type": "string"
         },
+        "external_finding_ids": {
+          "items": {
+            "maxLength": 128,
+            "type": "string"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "format": {
           "enum": [
             "drost.sentry.action-request.v1",
@@ -179,6 +187,13 @@
           "maxLength": 128,
           "type": "string"
         },
+        "external_findings": {
+          "items": {
+            "$ref": "#/$defs/ExternalFindingCitation"
+          },
+          "maxItems": 32,
+          "type": "array"
+        },
         "incident_id": {
           "pattern": "^in_[a-z2-7]{26}$",
           "type": "string"
@@ -208,6 +223,25 @@
       "required": [
         "deny_action_id",
         "predicate"
+      ],
+      "type": "object"
+    },
+    "ExternalFindingCitation": {
+      "additionalProperties": false,
+      "properties": {
+        "external_finding_id": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "proof_digest": {
+          "pattern": "^[0-9a-f]{64}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "external_finding_id",
+        "proof_digest"
       ],
       "type": "object"
     },

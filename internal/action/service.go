@@ -632,10 +632,19 @@ func (s *Service) Create(p contract.Principal, req contract.ActionRequest) (cont
 			return nil
 		}
 		reqCopy := req
+		extFindings, _ := req.Citations.ResolvedExternalFindings()
+		extIDs := contract.ExternalFindingIDsOf(extFindings)
+		if len(extIDs) == 0 && len(req.ExternalFindingIDs) > 0 {
+			extIDs = append([]string(nil), req.ExternalFindingIDs...)
+		}
+		primaryFinding := req.ExternalFindingID
+		if primaryFinding == "" && len(extIDs) > 0 {
+			primaryFinding = extIDs[0]
+		}
 		rec := &actionRecord{Action: contract.Action{
 			Format: contract.FormatAction, ActionID: contract.NewID("ac"), Type: req.Type, Target: req.Target, Mode: req.Mode,
 			Owner: p.PrincipalID, Origin: "agent_request", Request: &reqCopy, RequestDigest: digest, GrantID: req.GrantID, GrantRevision: req.GrantRevision,
-			ExternalFindingID: req.ExternalFindingID, LoopRunID: req.LoopRunID,
+			ExternalFindingID: primaryFinding, ExternalFindingIDs: extIDs, ExternalFindings: extFindings, LoopRunID: req.LoopRunID,
 			CreatedAt: now, ClaimNotice: contract.ActionClaimNotice,
 		}}
 		if err := s.transition(tx, rec, contract.StateRequested, p.PrincipalID, "received"); err != nil {
@@ -959,7 +968,11 @@ func (s *Service) checkCitations(tx *store.Tx, grant contract.Grant, req *contra
 // controls already authorized.
 func checkEvidence(tx *store.Tx, grant contract.Grant, req *contract.ActionRequest, at, now time.Time) *contract.APIError {
 	if len(req.Citations.EvidenceIDs) == 0 {
-		if req.Citations.ExternalFindingID != "" && req.Citations.ProofDigest != "" {
+		extFindings, err := req.Citations.ResolvedExternalFindings()
+		if err != nil {
+			return contract.Errorf(contract.ErrCitationInvalid, "%s", err.Error())
+		}
+		if len(extFindings) > 0 {
 			if !grant.Has(contract.CapExternalProofCitation) {
 				return contract.Errorf(contract.ErrCapabilityNotGranted, "external proof citations require %s", contract.CapExternalProofCitation)
 			}
