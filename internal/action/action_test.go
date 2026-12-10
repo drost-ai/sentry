@@ -657,6 +657,41 @@ func TestRenewalSupersedesWithinBudgets(t *testing.T) {
 	}
 }
 
+// A renewal may change what the policy does: the next revision of the same
+// policy carries the new mode and the new predicate, and replaces the old one
+// in one step. Drost Loop relies on both. It promotes a simulated patch to
+// enforce, and it puts a hardened patch in place of one that was bypassed,
+// without a moment in which neither is installed and without a second control
+// counted against the target's budget.
+func TestRenewalPromotesSimulateAndReplacesPredicate(t *testing.T) {
+	w := newWorld(t, nil, nil)
+	_, sim := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate(), mode: contract.ModeSimulate})
+	r, enforced := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: denyPredicate(), renews: sim.ActionID})
+	if r.status != 201 || enforced.Mode != contract.ModeEnforce || enforced.PolicyID != sim.PolicyID || enforced.PolicyRevision != 2 {
+		t.Fatalf("promotion %d %s", r.status, r.body)
+	}
+	if old := w.action(t, sim.ActionID); old.State != contract.StateSuperseded || old.SupersededBy != enforced.ActionID {
+		t.Fatalf("the simulated action is %s, superseded by %q", old.State, old.SupersededBy)
+	}
+	if set := w.set(t); len(set.Policies) != 1 || set.Policies[0].Mode != contract.ModeEnforce || set.Policies[0].Revision != 2 {
+		t.Fatalf("after promotion the set is %+v", set.Policies)
+	}
+
+	hardened := &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"},
+		Headers: []contract.FieldCondition{{Name: "x-synthetic-scanner", Op: "present"}, {Name: "x-two", Op: "present"}}}
+	r, replaced := w.attempt(t, attempt{token: w.tok("defender"), grant: w.g1, deny: hardened, renews: enforced.ActionID})
+	if r.status != 201 || replaced.PolicyID != sim.PolicyID || replaced.PolicyRevision != 3 {
+		t.Fatalf("replacement %d %s", r.status, r.body)
+	}
+	if old := w.action(t, enforced.ActionID); old.State != contract.StateSuperseded || old.SupersededBy != replaced.ActionID {
+		t.Fatalf("the replaced action is %s, superseded by %q", old.State, old.SupersededBy)
+	}
+	set := w.set(t)
+	if len(set.Policies) != 1 || set.Policies[0].Revision != 3 || set.Policies[0].ActionID != replaced.ActionID || len(set.Policies[0].Match.Headers) != 2 {
+		t.Fatalf("after replacement the set is %+v", set.Policies)
+	}
+}
+
 func TestGrantRevocationAndRevalidationReleaseControls(t *testing.T) {
 	t.Run("observe intermediate state before executor acknowledgment", func(t *testing.T) {
 		checkGrantRevocationAndRevalidationRelease(t, true)
