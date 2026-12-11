@@ -146,6 +146,10 @@ func compileConditions(tx *store.Tx, target string, conds []contract.FieldCondit
 			}
 			cc.Salt = newSalt()
 			cc.Digest = policy.Digest(cc.Salt, value)
+		case "longer_than":
+			cc.Op = c.Op
+			cc.Value = c.Value
+			extended = true
 		case "contains", "regex", "not_regex":
 			cc.Op = c.Op
 			cc.Value = c.Value
@@ -174,8 +178,9 @@ func compileBody(tx *store.Tx, cfg contract.TargetConfig, b *contract.BodyClause
 	}
 	out := &contract.CompiledBody{Representation: b.Representation, Matcher: contract.BodyMatcherVersion, Mode: contract.InspectModePreForward,
 		Pattern: b.Pattern, PatternCaseInsensitive: b.PatternCaseInsensitive,
-		Multipart: append([]contract.MultipartCondition(nil), b.Multipart...),
-		JSON:      append([]contract.JSONCondition(nil), b.JSON...),
+		Multipart:       append([]contract.MultipartCondition(nil), b.Multipart...),
+		JSON:            append([]contract.JSONCondition(nil), b.JSON...),
+		Form:            append([]contract.FormCondition(nil), b.Form...),
 		MaxInspectBytes: b.MaxInspectBytes, OnIndeterminate: b.IndeterminateAction()}
 	if out.OnIndeterminate == contract.BodyIndeterminatePass {
 		if kind == "exemption" {

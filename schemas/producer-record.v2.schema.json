@@ -282,6 +282,13 @@
             "body_incomplete",
             "encoding_unsupported",
             "invalid_utf8",
+            "part_invalid_utf8",
+            "malformed_multipart",
+            "malformed_json",
+            "duplicate_json_key",
+            "json_too_deep",
+            "json_too_wide",
+            "malformed_form",
             "inspection_resources_exhausted",
             "not_inspected"
           ],

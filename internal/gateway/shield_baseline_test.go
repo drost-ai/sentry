@@ -75,7 +75,6 @@ func TestHitOnlyRecordsAreNotAnImpactBaseline(t *testing.T) {
 	}
 	sum := sha256.Sum256([]byte("drost.loop.exploit-proof.v1:baseline"))
 	digest := hex.EncodeToString(sum[:])
-	revBefore := env.Gateway.Executor.Stats.LastAppliedRev.Load()
 	if status := doStatus(t, env.Client("defender"), "POST", "/v1/detection-rules", contract.DetectionRuleRequest{
 		Format: contract.FormatDetectionRuleRequest, Target: "demo-web", GrantID: allowing.GrantID, GrantRevision: allowing.Revision,
 		RuleName: "loop_baseline_marker", ExternalFindingID: "fn_baseline_001", ProofDigest: digest, Severity: "high",
@@ -84,7 +83,28 @@ func TestHitOnlyRecordsAreNotAnImpactBaseline(t *testing.T) {
 	}, nil); status != http.StatusCreated {
 		t.Fatalf("create detection rule: want 201, got %d", status)
 	}
-	waitPolicyRev(t, env, revBefore+1)
+
+	// The rule reaches the gateway a moment after it is created, behind the
+	// revisions the target and the grants above produced: counting revisions
+	// would guess which of them carries it. So a marker request is sent until
+	// one is recorded, which only the rule at the gateway can cause.
+	recorded := func() int { return len(env.WaitTransactions(0, time.Second)) }
+	primed := 0
+	env.WaitFor("the detection rule at the gateway", 60*time.Second, func() bool {
+		primed++
+		if resp := send(t, env, "GET", fmt.Sprintf("/api/items?filter=magic_vuln_marker_9%d", primed), ""); resp.StatusCode != http.StatusOK {
+			t.Fatalf("a detected request is still forwarded: got %d", resp.StatusCode)
+		}
+		return recorded() > 0
+	})
+	// Every marker request from the first recorded one on is recorded. Let
+	// those already sent arrive, then count from there.
+	before := recorded()
+	for settled := time.Now(); time.Since(settled) < 2*time.Second; time.Sleep(100 * time.Millisecond) {
+		if n := recorded(); n != before {
+			before, settled = n, time.Now()
+		}
+	}
 
 	// Four requests the detector matches are recorded. Four it does not match are not.
 	for i := 0; i < 4; i++ {
@@ -95,7 +115,11 @@ func TestHitOnlyRecordsAreNotAnImpactBaseline(t *testing.T) {
 			t.Fatalf("a legitimate request returned %d", resp.StatusCode)
 		}
 	}
-	env.WaitTransactions(4, 90*time.Second) // long: the whole suite may be running beside this test
+	env.WaitTransactions(before+4, 60*time.Second)
+	if n := recorded(); n != before+4 {
+		t.Fatalf("%d requests are recorded; the %d the detector matched before and the 4 it matched now make %d", n, before, before+4)
+	}
+	leftOut := fmt.Sprintf("%d observations recorded in hit_only capture were left out", before+4)
 
 	// The deny matches every recorded request, and none of them counts: what was
 	// recorded is what was matched, and says nothing of the traffic that was not.
@@ -112,7 +136,7 @@ func TestHitOnlyRecordsAreNotAnImpactBaseline(t *testing.T) {
 		if len(reason) > 128 {
 			t.Fatalf("a reason is longer than the contract allows: %q", reason)
 		}
-		said = said || strings.HasPrefix(reason, "4 observations recorded in hit_only capture were left out")
+		said = said || strings.HasPrefix(reason, leftOut)
 	}
 	if !said {
 		t.Fatalf("the preview must say what it left out: %q", preview.Reasons)

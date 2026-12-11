@@ -78,11 +78,25 @@ func planRestoredControl(tx *store.Tx, cfg contract.TargetConfig, a contract.Act
 	return []probeRequest{match, control}, nil
 }
 
+// restoredProbeOutcome is what the gateway is expected to do with a candidate
+// probe of a restored control: the predicate's own outcome, except that a
+// probe the protected scope covers decides nothing, because the gateway never
+// denies there.
 func restoredProbeOutcome(cfg contract.TargetConfig, match *contract.CompiledMatch, candidate probeRequest) policy.Outcome {
 	r := policy.FromHTTP(candidate.method, candidate.uri(), candidate.headers)
 	if _, protected := cfg.ProtectedRouteFor(r.Path.Canonical); protected || slices.Contains(cfg.ProtectedMethods, r.Method) {
 		return policy.Indeterminate
 	}
+	return predicateOutcome(cfg, match, candidate)
+}
+
+// predicateOutcome evaluates the compiled predicate alone over a candidate
+// probe. It says whether the probe was built right, and nothing about the
+// protected scope: a probe the protected scope now covers must still be sent,
+// so that the gateway's answer, not the plan, records that the control has no
+// effect there.
+func predicateOutcome(cfg contract.TargetConfig, match *contract.CompiledMatch, candidate probeRequest) policy.Outcome {
+	r := policy.FromHTTP(candidate.method, candidate.uri(), candidate.headers)
 	if candidate.source != "" {
 		addr, err := netip.ParseAddr(candidate.source)
 		trust := cfg.Trust()

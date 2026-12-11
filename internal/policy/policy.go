@@ -239,6 +239,17 @@ func evalFieldValues(c *contract.CompiledCondition, values []string) bool {
 			}
 		}
 		return false
+	case "longer_than":
+		bound, err := contract.ParseLengthBound(c.Value)
+		if err != nil {
+			return false
+		}
+		for _, v := range values {
+			if len(v) > bound {
+				return true
+			}
+		}
+		return false
 	case "not_regex":
 		if len(values) == 0 {
 			return false

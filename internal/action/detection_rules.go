@@ -120,6 +120,14 @@ func viewDetectionRule(rule contract.DetectionRule, viewer contract.Principal) c
 				}
 			}
 		}
+		if len(b.Form) > 0 {
+			b.Form = append([]contract.FormCondition(nil), b.Form...)
+			for i := range b.Form {
+				if b.Form[i].Value != "" {
+					b.Form[i].Value = "[redacted]"
+				}
+			}
+		}
 		p.Body = &b
 	}
 	rule.Predicate = p

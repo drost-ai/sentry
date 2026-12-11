@@ -142,9 +142,11 @@ type RouteSelector struct {
 // all-occurrences allowlist semantics when the field is present: the condition
 // matches (denies) if any occurrence of the named field fails to conform
 // ("not_regex" is always anchored to the entire field value \A(?:...)\z).
+// "longer_than" takes a decimal number of bytes and matches if any occurrence
+// of the field is longer: a length limit costs no pattern instructions.
 type FieldCondition struct {
 	Name            string `json:"name" schema:"pattern=^[A-Za-z0-9!#$%&'*+.^_|~\\[\\]-]{1,64}$"`
-	Op              string `json:"op" schema:"enum=present|absent|equals|not_equals|contains|regex|not_regex"`
+	Op              string `json:"op" schema:"enum=present|absent|equals|not_equals|contains|regex|not_regex|longer_than"`
 	Value           string `json:"value,omitempty" schema:"maxLength=256"`
 	ValueHandle     string `json:"value_handle,omitempty" schema:"pattern=^mh_[a-z2-7]{26}$"`
 	CaseInsensitive bool   `json:"ascii_case_insensitive,omitempty"`
@@ -180,7 +182,7 @@ func (p *RequestPredicate) Conditions() int {
 		n++
 	}
 	if p.Body != nil {
-		n += len(p.Body.Literals) + len(p.Body.Multipart) + len(p.Body.JSON)
+		n += len(p.Body.Literals) + len(p.Body.Multipart) + len(p.Body.JSON) + len(p.Body.Form)
 		if p.Body.Pattern != "" {
 			n++
 		}
@@ -198,7 +200,7 @@ func (p *RequestPredicate) UsesV2() bool {
 	}
 	for _, list := range [][]FieldCondition{p.Headers, p.Query} {
 		for _, c := range list {
-			if c.Op == "absent" || c.Op == "not_equals" || c.Op == "contains" || c.Op == "regex" || c.Op == "not_regex" {
+			if c.Op == "absent" || c.Op == "not_equals" || c.Op == "contains" || c.Op == "regex" || c.Op == "not_regex" || c.Op == "longer_than" {
 				return true
 			}
 		}
@@ -320,6 +322,13 @@ func validateConditions(kind string, conds []FieldCondition, validName func(stri
 			if err := CheckBodyPattern(c.Value, c.CaseInsensitive, 4096); err != nil {
 				return fmt.Errorf("%s %s for %q: %w", kind, c.Op, c.Name, err)
 			}
+		case "longer_than":
+			if c.ValueHandle != "" || c.CaseInsensitive {
+				return fmt.Errorf("%s longer_than condition on %q takes a value only", kind, c.Name)
+			}
+			if _, err := ParseLengthBound(c.Value); err != nil {
+				return fmt.Errorf("%s longer_than condition on %q: %w", kind, c.Name, err)
+			}
 		default:
 			return fmt.Errorf("unknown %s operator %q", kind, c.Op)
 		}
@@ -436,20 +445,20 @@ type ExemptionSpec struct {
 // E01 schema (internal/contract/v1) and admits metadata predicates only; v2
 // admits the request-predicate v2 source and body clauses.
 type ActionRequest struct {
-	Format            string            `json:"format" schema:"enum=drost.sentry.action-request.v1|drost.sentry.action-request.v2"`
-	Type              string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
-	Target            string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
-	Mode              string            `json:"mode" schema:"enum=simulate|enforce"`
-	DurationSeconds   int               `json:"duration_seconds" schema:"min=10;max=86400"`
-	GrantID           string            `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
-	GrantRevision     int               `json:"grant_revision" schema:"min=1"`
-	PreviewID         string            `json:"preview_id" schema:"pattern=^ip_[a-z2-7]{26}$"`
-	Citations         Citations         `json:"citations"`
-	Reason            string            `json:"reason" schema:"minLength=1;maxLength=1024"`
-	IdempotencyKey    string            `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
-	Renews            string            `json:"renews,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
-	Deny              *RequestPredicate `json:"deny,omitempty"`
-	Exemption         *ExemptionSpec    `json:"exemption,omitempty"`
+	Format             string            `json:"format" schema:"enum=drost.sentry.action-request.v1|drost.sentry.action-request.v2"`
+	Type               string            `json:"type" schema:"enum=gateway.request_deny|gateway.policy_exemption"`
+	Target             string            `json:"target" schema:"pattern=^[a-z0-9][a-z0-9-]{0,62}$"`
+	Mode               string            `json:"mode" schema:"enum=simulate|enforce"`
+	DurationSeconds    int               `json:"duration_seconds" schema:"min=10;max=86400"`
+	GrantID            string            `json:"grant_id" schema:"pattern=^gr_[a-z2-7]{26}$"`
+	GrantRevision      int               `json:"grant_revision" schema:"min=1"`
+	PreviewID          string            `json:"preview_id" schema:"pattern=^ip_[a-z2-7]{26}$"`
+	Citations          Citations         `json:"citations"`
+	Reason             string            `json:"reason" schema:"minLength=1;maxLength=1024"`
+	IdempotencyKey     string            `json:"idempotency_key" schema:"pattern=^[A-Za-z0-9._:-]{8,128}$"`
+	Renews             string            `json:"renews,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
+	Deny               *RequestPredicate `json:"deny,omitempty"`
+	Exemption          *ExemptionSpec    `json:"exemption,omitempty"`
 	AgentName          string            `json:"agent_name" schema:"pattern=^[A-Za-z0-9._ -]{1,64}$"`
 	AgentVersion       string            `json:"agent_version" schema:"pattern=^[A-Za-z0-9._+-]{1,32}$"`
 	ExternalFindingID  string            `json:"external_finding_id,omitempty" schema:"maxLength=128"`
@@ -691,16 +700,16 @@ type Action struct {
 	// one recorded after its scope changed, or a current one retired when
 	// a membership change returned the control to dispatched. It is kept
 	// as an observation and promotes nothing.
-	SupersededVerification *Verification `json:"superseded_verification,omitempty"`
-	RevokedBy              string        `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	EndReason              string        `json:"end_reason,omitempty" schema:"maxLength=256"`
+	SupersededVerification *Verification             `json:"superseded_verification,omitempty"`
+	RevokedBy              string                    `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	EndReason              string                    `json:"end_reason,omitempty" schema:"maxLength=256"`
 	SupersededBy           string                    `json:"superseded_by,omitempty" schema:"pattern=^ac_[a-z2-7]{26}$"`
 	ExternalFindingID      string                    `json:"external_finding_id,omitempty" schema:"maxLength=128"`
 	ExternalFindingIDs     []string                  `json:"external_finding_ids,omitempty" schema:"maxItems=32;itemMaxLength=128"`
 	ExternalFindings       []ExternalFindingCitation `json:"external_findings,omitempty" schema:"maxItems=32"`
 	LoopRunID              string                    `json:"loop_run_id,omitempty" schema:"maxLength=128"`
 	ClaimNotice            string                    `json:"claim_notice" schema:"maxLength=256"`
-	Rollout                *Rollout      `json:"rollout,omitempty"`
+	Rollout                *Rollout                  `json:"rollout,omitempty"`
 }
 
 // ActionClaimNotice is attached to every action record.
@@ -723,7 +732,7 @@ type ActionEvent struct {
 // values are sealed with policy revisions and gateway caches at rest.
 type CompiledCondition struct {
 	Name            string `json:"name" schema:"maxLength=64"`
-	Op              string `json:"op" schema:"enum=present|absent|equals_digest|not_equals_digest|contains|regex|not_regex"`
+	Op              string `json:"op" schema:"enum=present|absent|equals_digest|not_equals_digest|contains|regex|not_regex|longer_than"`
 	Salt            string `json:"salt,omitempty" schema:"pattern=^[0-9a-f]{32}$"`
 	Digest          string `json:"digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 	Value           string `json:"value,omitempty" schema:"maxLength=256"`
@@ -754,7 +763,7 @@ type CompiledMatch struct {
 func (m *CompiledMatch) hasExtendedFieldOp() bool {
 	for _, list := range [][]CompiledCondition{m.Headers, m.Query} {
 		for _, c := range list {
-			if c.Op == "absent" || c.Op == "not_equals_digest" || c.Op == "contains" || c.Op == "regex" || c.Op == "not_regex" {
+			if c.Op == "absent" || c.Op == "not_equals_digest" || c.Op == "contains" || c.Op == "regex" || c.Op == "not_regex" || c.Op == "longer_than" {
 				return true
 			}
 		}
@@ -823,6 +832,13 @@ func (m *CompiledMatch) Validate() error {
 					return fmt.Errorf("%s condition has invalid value", c.Op)
 				}
 				if err := CheckBodyPattern(c.Value, c.CaseInsensitive, 4096); err != nil {
+					return err
+				}
+			case "longer_than":
+				if c.Salt != "" || c.Digest != "" || c.CaseInsensitive {
+					return errors.New("longer_than condition has digest material")
+				}
+				if _, err := ParseLengthBound(c.Value); err != nil {
 					return err
 				}
 			default:

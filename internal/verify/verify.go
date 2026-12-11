@@ -269,7 +269,11 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 		if match.body, err = probeBody(cfg, match.headers, pol.Match.Body); err != nil {
 			return nil, err
 		}
-		if restoredProbeOutcome(cfg, &pol.Match, match) != policy.Match {
+		// The probe must be one the predicate matches, or its answer says
+		// nothing. Only the predicate is asked: where the protected scope
+		// covers the probe point the probe still goes out, and the gateway
+		// letting it through is the failed verification to record.
+		if predicateOutcome(cfg, &pol.Match, match) != policy.Match {
 			return nil, errNotProbeable{"no generated probe satisfies every clause of this predicate"}
 		}
 		match.kind, match.expected, match.expect = "match", "deny", fmt.Sprintf("policy=%s; revision=%d", pol.PolicyID, pol.Revision)
@@ -278,7 +282,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 			return []probeRequest{match}, nil
 		}
 		out := []probeRequest{match}
-		if control, ok := breakOne(match, a.Request.Deny, pol.Match.Body); ok && restoredProbeOutcome(cfg, &pol.Match, control) == policy.NoMatch {
+		if control, ok := breakOne(match, a.Request.Deny, pol.Match.Body); ok && predicateOutcome(cfg, &pol.Match, control) == policy.NoMatch {
 			out = append(out, control)
 		}
 		return out, nil
@@ -407,6 +411,21 @@ func nonMatchingRegexExample(pattern string, ci bool) (string, error) {
 	return "", errNotProbeable{"no generated probe value violates the not_regex allowlist condition"}
 }
 
+// maxProbeFieldBytes bounds the value a probe carries to satisfy a
+// longer_than condition: beyond it the condition is not probed.
+const maxProbeFieldBytes = 4096
+
+func longerThan(bound string) (string, error) {
+	n, err := contract.ParseLengthBound(bound)
+	if err != nil {
+		return "", err
+	}
+	if n+1 > maxProbeFieldBytes {
+		return "", errNotProbeable{fmt.Sprintf("no probe carries a value longer than %d bytes", maxProbeFieldBytes)}
+	}
+	return strings.Repeat("a", n+1), nil
+}
+
 func value(tx *store.Tx, target string, c contract.FieldCondition) (string, error) {
 	switch {
 	case c.Op == "present":
@@ -426,6 +445,8 @@ func value(tx *store.Tx, target string, c contract.FieldCondition) (string, erro
 		return marker + "-ne", nil
 	case c.Op == "not_regex":
 		return nonMatchingRegexExample(c.Value, c.CaseInsensitive)
+	case c.Op == "longer_than":
+		return longerThan(c.Value)
 	case c.Op == "regex":
 		flags := syntax.Perl
 		if c.CaseInsensitive {
@@ -473,6 +494,7 @@ func breakOne(match probeRequest, p *contract.RequestPredicate, body *contract.C
 		for _, cand := range [][]byte{
 			[]byte(marker + "-control"),
 			[]byte(`{"_sentry_probe":"control"}`),
+			[]byte("_sentry_probe=control"),
 			mpControl,
 		} {
 			if m.Match(&bodymatch.Body{Prefix: cand, Complete: true, ContentType: c.headers.Get("Content-Type")}).Outcome == contract.InspectNoMatch {
@@ -556,6 +578,12 @@ func generateBodyOpValue(op, val string, ci bool) (string, bool, error) {
 			return "", false, err
 		}
 		return s, true, nil
+	case "longer_than":
+		s, err := longerThan(val)
+		if err != nil {
+			return "", false, err
+		}
+		return s, true, nil
 	default:
 		return "", false, errNotProbeable{"unsupported body field operator"}
 	}
@@ -605,6 +633,27 @@ func buildMultipartProbeBody(conds []contract.MultipartCondition, boundary strin
 	}
 	buf.WriteString("--" + boundary + "--\r\n")
 	return buf.Bytes(), nil
+}
+
+// buildFormProbeBody is a form-encoded body every condition matches. Several
+// conditions on one field are each given their own occurrence of it, which a
+// positive condition accepts and a negated one may not: the result is checked
+// with the gateway's matcher before it is used.
+func buildFormProbeBody(conds []contract.FormCondition) ([]byte, error) {
+	var fields []string
+	for _, c := range conds {
+		val, include, err := generateBodyOpValue(c.Op, c.Value, c.CaseInsensitive)
+		if err != nil {
+			return nil, err
+		}
+		if include {
+			fields = append(fields, url.QueryEscape(c.Name)+"="+url.QueryEscape(val))
+		}
+	}
+	if len(fields) == 0 {
+		fields = append(fields, "_sentry_probe="+marker)
+	}
+	return []byte(strings.Join(fields, "&")), nil
 }
 
 func buildJSONProbeBody(conds []contract.JSONCondition) ([]byte, error) {
@@ -678,6 +727,20 @@ func probeBody(cfg contract.TargetConfig, hdrs http.Header, clauses ...*contract
 				hdrs.Set("Content-Type", "application/json")
 			}
 			raw, err := buildJSONProbeBody(b.JSON)
+			if err != nil {
+				return nil, err
+			}
+			structured = raw
+			continue
+		}
+		if len(b.Form) > 0 {
+			if structured != nil {
+				return nil, errNotProbeable{"multiple structured body clauses cannot be probed together"}
+			}
+			if hdrs.Get("Content-Type") == "" {
+				hdrs.Set("Content-Type", "application/x-www-form-urlencoded")
+			}
+			raw, err := buildFormProbeBody(b.Form)
 			if err != nil {
 				return nil, err
 			}

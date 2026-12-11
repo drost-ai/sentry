@@ -78,6 +78,8 @@ const (
 	InspectMalformedJSON       = "malformed_json"
 	InspectDuplicateJSONKey    = "duplicate_json_key"
 	InspectJSONTooDeep         = "json_too_deep"
+	InspectJSONTooWide         = "json_too_wide"
+	InspectMalformedForm       = "malformed_form"
 	InspectResourcesExhausted  = "inspection_resources_exhausted"
 	InspectNotInspected        = "not_inspected"
 
@@ -119,7 +121,7 @@ type BodyInspectionMatch struct {
 	PolicyID string `json:"policy_id" schema:"pattern=^po_[a-z2-7]{26}$"`
 	Revision int    `json:"revision" schema:"min=1"`
 	Outcome  string `json:"outcome" schema:"enum=match|no_match|indeterminate"`
-	Reason   string `json:"reason,omitempty" schema:"enum=over_budget|body_incomplete|encoding_unsupported|invalid_utf8|inspection_resources_exhausted|not_inspected"`
+	Reason   string `json:"reason,omitempty" schema:"enum=over_budget|body_incomplete|encoding_unsupported|invalid_utf8|part_invalid_utf8|malformed_multipart|malformed_json|duplicate_json_key|json_too_deep|json_too_wide|malformed_form|inspection_resources_exhausted|not_inspected"`
 	Applied  string `json:"applied" schema:"enum=denied|would_deny|passed|indeterminate_denied|indeterminate_passed|exempted|would_exempt|not_exempted"`
 }
 

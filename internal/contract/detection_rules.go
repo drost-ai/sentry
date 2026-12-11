@@ -73,16 +73,16 @@ type DetectionRule struct {
 	ProofDigest       string                    `json:"proof_digest,omitempty" schema:"pattern=^[0-9a-f]{64}$"`
 	ExternalFindings  []ExternalFindingCitation `json:"external_findings,omitempty" schema:"maxItems=32"`
 	Severity          string                    `json:"severity" schema:"enum=info|low|medium|high|critical"`
-	Class             string           `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
-	Status            string           `json:"status" schema:"enum=active|revoked"`
-	Predicate         RequestPredicate `json:"predicate"`
-	Reason            string           `json:"reason" schema:"maxLength=1024"`
-	AgentName         string           `json:"agent_name" schema:"maxLength=64"`
-	AgentVersion      string           `json:"agent_version" schema:"maxLength=32"`
-	CreatedAt         time.Time        `json:"created_at"`
-	RevokedAt         *time.Time       `json:"revoked_at,omitempty"`
-	RevokedBy         string           `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
-	RevokeReason      string           `json:"revoke_reason,omitempty" schema:"maxLength=256"`
+	Class             string                    `json:"class" schema:"enum=reconnaissance|attempt|consequence"`
+	Status            string                    `json:"status" schema:"enum=active|revoked"`
+	Predicate         RequestPredicate          `json:"predicate"`
+	Reason            string                    `json:"reason" schema:"maxLength=1024"`
+	AgentName         string                    `json:"agent_name" schema:"maxLength=64"`
+	AgentVersion      string                    `json:"agent_version" schema:"maxLength=32"`
+	CreatedAt         time.Time                 `json:"created_at"`
+	RevokedAt         *time.Time                `json:"revoked_at,omitempty"`
+	RevokedBy         string                    `json:"revoked_by,omitempty" schema:"pattern=^pr_[a-z2-7]{26}$"`
+	RevokeReason      string                    `json:"revoke_reason,omitempty" schema:"maxLength=256"`
 }
 
 // DetectionRuleList is a bounded list of custom detection rules.

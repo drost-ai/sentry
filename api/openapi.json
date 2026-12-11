@@ -1547,6 +1547,13 @@
       "BodyClause": {
         "additionalProperties": false,
         "properties": {
+          "form": {
+            "items": {
+              "$ref": "#/components/schemas/FormCondition"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "json": {
             "items": {
               "$ref": "#/components/schemas/JSONCondition"
@@ -1823,6 +1830,13 @@
               "body_incomplete",
               "encoding_unsupported",
               "invalid_utf8",
+              "part_invalid_utf8",
+              "malformed_multipart",
+              "malformed_json",
+              "duplicate_json_key",
+              "json_too_deep",
+              "json_too_wide",
+              "malformed_form",
               "inspection_resources_exhausted",
               "not_inspected"
             ],
@@ -2423,6 +2437,13 @@
       "CompiledBody": {
         "additionalProperties": false,
         "properties": {
+          "form": {
+            "items": {
+              "$ref": "#/components/schemas/FormCondition"
+            },
+            "maxItems": 8,
+            "type": "array"
+          },
           "json": {
             "items": {
               "$ref": "#/components/schemas/JSONCondition"
@@ -2513,7 +2534,8 @@
               "not_equals_digest",
               "contains",
               "regex",
-              "not_regex"
+              "not_regex",
+              "longer_than"
             ],
             "type": "string"
           },
@@ -4237,7 +4259,8 @@
               "not_equals",
               "contains",
               "regex",
-              "not_regex"
+              "not_regex",
+              "longer_than"
             ],
             "type": "string"
           },
@@ -4526,6 +4549,41 @@
           "path_kind",
           "pid",
           "result"
+        ],
+        "type": "object"
+      },
+      "FormCondition": {
+        "additionalProperties": false,
+        "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
+          "name": {
+            "maxLength": 128,
+            "minLength": 1,
+            "type": "string"
+          },
+          "op": {
+            "enum": [
+              "present",
+              "absent",
+              "equals",
+              "not_equals",
+              "contains",
+              "regex",
+              "not_regex",
+              "longer_than"
+            ],
+            "type": "string"
+          },
+          "value": {
+            "maxLength": 256,
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "op"
         ],
         "type": "object"
       },
@@ -6452,7 +6510,8 @@
               "not_equals",
               "contains",
               "regex",
-              "not_regex"
+              "not_regex",
+              "longer_than"
             ],
             "type": "string"
           },
@@ -6970,7 +7029,8 @@
               "not_equals",
               "contains",
               "regex",
-              "not_regex"
+              "not_regex",
+              "longer_than"
             ],
             "type": "string"
           },

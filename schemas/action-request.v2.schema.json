@@ -112,6 +112,13 @@
     "BodyClause": {
       "additionalProperties": false,
       "properties": {
+        "form": {
+          "items": {
+            "$ref": "#/$defs/FormCondition"
+          },
+          "maxItems": 8,
+          "type": "array"
+        },
         "json": {
           "items": {
             "$ref": "#/$defs/JSONCondition"
@@ -277,7 +284,8 @@
             "not_equals",
             "contains",
             "regex",
-            "not_regex"
+            "not_regex",
+            "longer_than"
           ],
           "type": "string"
         },
@@ -287,6 +295,41 @@
         },
         "value_handle": {
           "pattern": "^mh_[a-z2-7]{26}$",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "op"
+      ],
+      "type": "object"
+    },
+    "FormCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
+        "name": {
+          "maxLength": 128,
+          "minLength": 1,
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "present",
+            "absent",
+            "equals",
+            "not_equals",
+            "contains",
+            "regex",
+            "not_regex",
+            "longer_than"
+          ],
+          "type": "string"
+        },
+        "value": {
+          "maxLength": 256,
           "type": "string"
         }
       },
@@ -310,7 +353,8 @@
             "not_equals",
             "contains",
             "regex",
-            "not_regex"
+            "not_regex",
+            "longer_than"
           ],
           "type": "string"
         },
@@ -357,7 +401,8 @@
             "not_equals",
             "contains",
             "regex",
-            "not_regex"
+            "not_regex",
+            "longer_than"
           ],
           "type": "string"
         },

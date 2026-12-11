@@ -271,14 +271,14 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 
 	// Negative check: defender using ungrantedGrant (lacking action.citation.external_proof) is denied.
 	denyWithoutCap := contract.ActionRequest{
-		Format:            contract.FormatActionRequestV2,
-		Type:              contract.ActionRequestDeny,
-		Target:            "demo-web",
-		Mode:              contract.ModeEnforce,
-		DurationSeconds:   600,
-		GrantID:           ungrantedGrant.GrantID,
-		GrantRevision:     ungrantedGrant.Revision,
-		PreviewID:         preview.PreviewID,
+		Format:             contract.FormatActionRequestV2,
+		Type:               contract.ActionRequestDeny,
+		Target:             "demo-web",
+		Mode:               contract.ModeEnforce,
+		DurationSeconds:    600,
+		GrantID:            ungrantedGrant.GrantID,
+		GrantRevision:      ungrantedGrant.Revision,
+		PreviewID:          preview.PreviewID,
 		Citations:          contract.Citations{ExternalFindings: multiCitations},
 		Reason:             "Attempt external citation without capability",
 		IdempotencyKey:     "loop-patch-denied-cap-001",

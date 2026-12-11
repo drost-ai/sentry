@@ -7,6 +7,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/textproto"
+	"net/url"
 	"regexp"
 	"regexp/syntax"
 	"strconv"
@@ -29,7 +30,13 @@ type compiledValueOp struct {
 	lowBytes []byte
 	ci       bool
 	re       *regexp.Regexp
+	bound    int // longer_than: the length in bytes a value may not exceed
 	insts    int
+}
+
+type formCond struct {
+	name string
+	compiledValueOp
 }
 
 type multipartCond struct {
@@ -52,6 +59,13 @@ func compileValueOp(op, value string, ci bool) (compiledValueOp, error) {
 	}
 	if ci {
 		out.lowBytes = asciiLower(out.valBytes)
+	}
+	if op == "longer_than" {
+		bound, err := contract.ParseLengthBound(value)
+		if err != nil {
+			return out, err
+		}
+		out.bound = bound
 	}
 	if op == "regex" || op == "not_regex" {
 		expr := value
@@ -100,6 +114,23 @@ func compileMultipartConds(conds []contract.MultipartCondition) ([]multipartCond
 			field:           field,
 			compiledValueOp: vop,
 		})
+	}
+	return out, totalInsts, nil
+}
+
+func compileFormConds(conds []contract.FormCondition) ([]formCond, int, error) {
+	if len(conds) == 0 {
+		return nil, 0, nil
+	}
+	out := make([]formCond, 0, len(conds))
+	totalInsts := 0
+	for _, c := range conds {
+		vop, err := compileValueOp(c.Op, c.Value, c.CaseInsensitive)
+		if err != nil {
+			return nil, 0, err
+		}
+		totalInsts += vop.insts + 1
+		out = append(out, formCond{name: c.Name, compiledValueOp: vop})
 	}
 	return out, totalInsts, nil
 }
@@ -247,9 +278,104 @@ func (c *compiledValueOp) evalPartBytes(values [][]byte, streamComplete bool, tr
 			return condIndeterminate, truncReason
 		}
 		return condNoMatch, ""
+	case "longer_than":
+		for _, v := range values {
+			if len(v) > c.bound {
+				return condMatch, ""
+			}
+		}
+		if !streamComplete {
+			return condIndeterminate, truncReason
+		}
+		return condNoMatch, ""
 	default:
 		return condNoMatch, ""
 	}
+}
+
+// evalForm decides the form conditions over an
+// application/x-www-form-urlencoded body, decoded as a query string is
+// (contract.CanonicalQuery's rules). A body with another media type is not a
+// form and does not match. One with no Content-Type is read as a form:
+// some frameworks read it so, and a field hidden that way must not pass.
+func (m *Matcher) evalForm(b *Body, w []byte, complete bool) (bool, string) {
+	rawCT, multiCT := b.effectiveContentType()
+	if multiCT {
+		return false, contract.InspectMalformedForm
+	}
+	mt, params, err := mediaTypeOf(rawCT)
+	if strings.TrimSpace(rawCT) != "" && err != nil {
+		return false, contract.InspectMalformedForm
+	}
+	if mt != "" && mt != "application/x-www-form-urlencoded" {
+		return false, ""
+	}
+	for k, v := range params {
+		if strings.ToLower(k) != "charset" || !isUTF8Charset(v) {
+			return false, contract.InspectMalformedForm
+		}
+	}
+	text := w
+	if !complete {
+		// The last field may be cut off: only whole fields are judged.
+		cut := bytes.LastIndexByte(text, '&')
+		if cut < 0 {
+			cut = 0
+		}
+		text = text[:cut]
+	}
+	if bytes.IndexByte(text, ';') >= 0 {
+		return false, contract.InspectMalformedForm
+	}
+	values := make(map[string][][]byte, len(m.form))
+	for i := range m.form {
+		values[m.form[i].name] = nil
+	}
+	fields := 0
+	for len(text) > 0 {
+		var piece []byte
+		if amp := bytes.IndexByte(text, '&'); amp >= 0 {
+			piece, text = text[:amp], text[amp+1:]
+		} else {
+			piece, text = text, nil
+		}
+		if len(piece) == 0 {
+			continue
+		}
+		if fields++; fields > contract.MaxFormParams {
+			return false, contract.InspectMalformedForm
+		}
+		rawName, rawValue, _ := bytes.Cut(piece, []byte("="))
+		name, err := url.QueryUnescape(string(rawName))
+		if err != nil || strings.IndexByte(name, 0) >= 0 {
+			return false, contract.InspectMalformedForm
+		}
+		value, err := url.QueryUnescape(string(rawValue))
+		if err != nil {
+			return false, contract.InspectMalformedForm
+		}
+		if held, wanted := values[name]; wanted {
+			values[name] = append(held, []byte(value))
+		}
+	}
+	truncReason := incompleteReason(b, int64(len(b.Prefix)) > m.max)
+	firstIndet := ""
+	for i := range m.form {
+		c := &m.form[i]
+		out, reason := c.evalPartBytes(values[c.name], complete, truncReason)
+		switch out {
+		case condNoMatch:
+			return false, ""
+		case condIndeterminate:
+			if firstIndet == "" {
+				firstIndet = reason
+			}
+		}
+	}
+	if firstIndet != "" {
+		return false, firstIndet
+	}
+	return true, ""
 }
 
 func (b *Body) effectiveContentType() (string, bool) {
@@ -542,82 +668,105 @@ func decodeJSONToken(dec *json.Decoder, tok json.Token, depth int) (jsonVal, str
 	}
 }
 
-func resolveJSONPath(cur jsonVal, segs []string, out []jsonVal) []jsonVal {
-	if len(out) >= maxJSONPathFanout {
-		return out
-	}
+// resolveJSONPath collects the values a path reaches, at most
+// maxJSONPathFanout of them. It reports whether there were more: a condition
+// over a truncated list may not conclude that no value matches, or that
+// every value conforms.
+func resolveJSONPath(cur jsonVal, segs []string, out []jsonVal) ([]jsonVal, bool) {
 	if len(segs) == 0 {
-		return append(out, cur)
+		if len(out) >= maxJSONPathFanout {
+			return out, true
+		}
+		return append(out, cur), false
 	}
 	head, rest := segs[0], segs[1:]
 	switch cur.kind {
 	case jsonObject:
 		if next, ok := cur.obj[head]; ok {
-			out = resolveJSONPath(next, rest, out)
+			return resolveJSONPath(next, rest, out)
 		}
 	case jsonArray:
 		if idx, err := strconv.Atoi(head); err == nil && idx >= 0 && idx < len(cur.arr) {
 			return resolveJSONPath(cur.arr[idx], rest, out)
 		}
+		truncated := false
 		for i := range cur.arr {
-			if len(out) >= maxJSONPathFanout {
+			var more bool
+			if out, more = resolveJSONPath(cur.arr[i], segs, out); more {
+				truncated = true
 				break
 			}
-			out = resolveJSONPath(cur.arr[i], segs, out)
 		}
+		return out, truncated
 	}
-	return out
+	return out, false
 }
 
-func (c *compiledValueOp) evalJSONValues(vals []jsonVal) bool {
+// evalJSONValues decides one condition over the values its path reached.
+// truncated says the path reached more values than were collected: then a
+// match found among them stands, and anything else is indeterminate.
+func (c *compiledValueOp) evalJSONValues(vals []jsonVal, truncated bool) condOutcome {
+	undecided := condNoMatch
+	if truncated {
+		undecided = condIndeterminate
+	}
 	switch c.op {
 	case "present":
-		return len(vals) > 0
+		if len(vals) > 0 {
+			return condMatch
+		}
+		return condNoMatch
 	case "absent":
-		return len(vals) == 0
+		if len(vals) == 0 {
+			return condMatch
+		}
+		return condNoMatch
 	case "equals":
 		for _, v := range vals {
 			if v.isScalar() && c.equalBytes([]byte(v.scalar)) {
-				return true
+				return condMatch
 			}
 		}
-		return false
+		return undecided
 	case "not_equals":
-		if len(vals) == 0 {
-			return false
-		}
 		for _, v := range vals {
 			if !v.isScalar() || !c.equalBytes([]byte(v.scalar)) {
-				return true
+				return condMatch
 			}
 		}
-		return false
+		return undecided
 	case "contains":
 		for _, v := range vals {
 			if v.isScalar() && c.containsBytes([]byte(v.scalar)) {
-				return true
+				return condMatch
 			}
 		}
-		return false
+		return undecided
 	case "regex":
 		for _, v := range vals {
 			if v.isScalar() && c.re.MatchString(v.scalar) {
-				return true
+				return condMatch
 			}
 		}
-		return false
+		return undecided
 	case "not_regex":
-		if len(vals) == 0 {
-			return false
-		}
 		for _, v := range vals {
 			if !v.isScalar() || !c.re.MatchString(v.scalar) {
-				return true
+				return condMatch
 			}
 		}
-		return false
+		return undecided
+	case "longer_than":
+		// The length of a string, number or boolean as it is written once
+		// decoded. An object, array or null has none: hold its type with not_regex.
+		for _, v := range vals {
+			if v.isScalar() && len(v.scalar) > c.bound {
+				return condMatch
+			}
+		}
+		return undecided
 	default:
-		return false
+		return condNoMatch
 	}
 }
 
@@ -638,7 +787,7 @@ func (m *Matcher) evalJSON(b *Body, w []byte, complete bool) (bool, string) {
 		if strings.HasPrefix(mt, "multipart/") || mt == "application/x-www-form-urlencoded" || len(trimmed) == 0 {
 			return false, ""
 		}
-		if len(m.multipart) > 0 {
+		if len(m.multipart) > 0 || len(m.form) > 0 {
 			return false, ""
 		}
 	}
@@ -658,12 +807,19 @@ func (m *Matcher) evalJSON(b *Body, w []byte, complete bool) (bool, string) {
 	if reason != "" {
 		return false, reason
 	}
+	undecided := false
 	for i := range m.json {
 		c := &m.json[i]
-		vals := resolveJSONPath(root, c.segments, nil)
-		if !c.evalJSONValues(vals) {
+		vals, truncated := resolveJSONPath(root, c.segments, nil)
+		switch c.evalJSONValues(vals, truncated) {
+		case condNoMatch:
 			return false, ""
+		case condIndeterminate:
+			undecided = true
 		}
+	}
+	if undecided {
+		return false, contract.InspectJSONTooWide
 	}
 	return true, ""
 }

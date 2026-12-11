@@ -53,6 +53,7 @@ type Matcher struct {
 	re        *regexp.Regexp
 	multipart []multipartCond
 	json      []jsonCond
+	form      []formCond
 	insts     int
 	boundary  bool
 	max       int64
@@ -108,6 +109,12 @@ func New(b *contract.CompiledBody) (*Matcher, error) {
 	} else {
 		m.json = js
 		m.insts += jsInsts
+	}
+	if fm, fmInsts, err := compileFormConds(b.Form); err != nil {
+		return nil, err
+	} else {
+		m.form = fm
+		m.insts += fmInsts
 	}
 	return m, nil
 }
@@ -241,13 +248,22 @@ func (m *Matcher) Match(b *Body) Result {
 			return indeterminate(jsReason)
 		}
 	}
+	if len(m.form) > 0 {
+		matched, fmReason := m.evalForm(b, w, complete)
+		if matched {
+			return Result{Outcome: contract.InspectMatch}
+		}
+		if fmReason != "" {
+			return indeterminate(fmReason)
+		}
+	}
 	if complete {
 		return Result{Outcome: contract.InspectNoMatch}
 	}
 	// Structured-only clauses that cleanly ruled out a non-matching Content-Type
 	// (e.g. a JSON rule seeing a non-JSON multipart upload) do not need the rest
 	// of an unrelated large upload body.
-	if len(m.literals) == 0 && m.re == nil && (len(m.multipart) > 0 || len(m.json) > 0) {
+	if len(m.literals) == 0 && m.re == nil && (len(m.multipart) > 0 || len(m.json) > 0 || len(m.form) > 0) {
 		return Result{Outcome: contract.InspectNoMatch}
 	}
 	return indeterminate(incompleteReason(b, int64(len(b.Prefix)) > m.max))
