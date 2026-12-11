@@ -335,6 +335,27 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 	d := capture.Decision{Evaluated: true, SetRevision: t.revision}
 	req := policy.Request{Method: r.Method, Path: path, Query: query, Headers: r.Header, Client: client, Body: body}
 	protected := t.protected.Covers(&req)
+	// deferred is the stream that goes on deciding a body clause the
+	// inspected prefix left undecided because the body is longer: nil when
+	// the clause cannot be decided that way, or when anything else about
+	// the request is undecided too.
+	deferred := func(m *contract.CompiledMatch, outcome, reason string) *bodymatch.Stream {
+		if body == nil || outcome != contract.InspectIndeterminate || reason != contract.InspectOverBudget || policy.MetadataOutcome(m, &req) != policy.Match {
+			return nil
+		}
+		bm, err := bodymatch.For(m.Body)
+		if err != nil {
+			return nil
+		}
+		return bm.Stream(body)
+	}
+	// streamed is what a stream that is already decided says of a policy.
+	streamed := func(m *contract.CompiledMatch, st *bodymatch.Stream) (res bodymatch.Result, matched, indeterminate bool) {
+		res, _ = st.Result()
+		indeterminate = res.Outcome == contract.InspectIndeterminate
+		matched = res.Outcome == contract.InspectMatch || indeterminate && indeterminateMatches(m)
+		return res, matched, indeterminate
+	}
 	// evaluate applies a policy and notes its body clause's outcome.
 	evaluate := func(ap activePolicy) (matched, indeterminate bool, res *contract.BodyInspectionMatch) {
 		det := policy.EvaluateDetail(&ap.pol.Match, &req)
@@ -383,6 +404,25 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 				continue
 			}
 			matched, ind, res := evaluate(ap)
+			if res != nil && !exempted[ap.pol.PolicyID] {
+				// A clause on the parts of an upload longer than the inspected prefix is
+				// decided on the rest of it as it arrives, and not by the limit.
+				if st := deferred(&ap.pol.Match, res.Outcome, res.Reason); st != nil {
+					if _, decided := st.Result(); !decided {
+						kind := "denied"
+						if ap.pol.Mode == contract.ModeSimulate {
+							kind = "would_deny"
+						}
+						res.Applied, res.Streamed = "not_decided", true
+						d.Deferred = append(d.Deferred, &capture.DeferredBody{Stream: st, Kind: kind, IndeterminateMatches: indeterminateMatches(&ap.pol.Match), Result: res,
+							Deny: capture.Deny{Status: ap.pol.DenyStatus, PolicyID: ap.pol.PolicyID, Revision: ap.pol.Revision, ActionID: ap.pol.ActionID}})
+						continue
+					}
+					var sres bodymatch.Result
+					sres, matched, ind = streamed(&ap.pol.Match, st)
+					res.Outcome, res.Reason = sres.Outcome, sres.Reason
+				}
+			}
 			if res != nil {
 				res.Applied = bodyApplied(res, matched, exempted[ap.pol.PolicyID], ap.pol.Mode)
 			}
@@ -413,19 +453,37 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 		case policy.Indeterminate:
 			matched, ind = dr.Match.OnIndeterminate == "match", true
 		}
+		detection := contract.DetectionMatch{
+			RuleID:             dr.RuleID,
+			RuleName:           dr.RuleName,
+			ExternalFindingID:  dr.ExternalFindingID,
+			ExternalFindingIDs: append([]string(nil), dr.ExternalFindingIDs...),
+			Severity:           dr.Severity,
+			Class:              dr.Class,
+		}
+		if det.Body == nil {
+			det.Body = &bodymatch.Result{}
+		}
+		if st := deferred(&dr.Match, det.Body.Outcome, det.Body.Reason); st != nil {
+			if _, decided := st.Result(); !decided {
+				d.Deferred = append(d.Deferred, &capture.DeferredBody{Stream: st, Kind: "detected", IndeterminateMatches: indeterminateMatches(&dr.Match), Detection: detection})
+				continue
+			}
+			_, matched, ind = streamed(&dr.Match, st)
+		}
 		if matched {
-			d.Detections = append(d.Detections, contract.DetectionMatch{
-				RuleID:             dr.RuleID,
-				RuleName:           dr.RuleName,
-				ExternalFindingID:  dr.ExternalFindingID,
-				ExternalFindingIDs: append([]string(nil), dr.ExternalFindingIDs...),
-				Severity:           dr.Severity,
-				Class:              dr.Class,
-				Indeterminate:      ind,
-			})
+			detection.Indeterminate = ind
+			d.Detections = append(d.Detections, detection)
 		}
 	}
 	return d
+}
+
+// indeterminateMatches reports whether a body the clause cannot decide
+// counts as matched: the clause does not pass what it cannot decide, and the
+// policy treats what is undecided as a match.
+func indeterminateMatches(m *contract.CompiledMatch) bool {
+	return m.Body != nil && m.Body.OnIndeterminate != contract.BodyIndeterminatePass && m.OnIndeterminate == "match"
 }
 
 // bodyApplied is what a deny policy's body outcome led to.

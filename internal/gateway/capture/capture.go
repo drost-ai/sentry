@@ -66,6 +66,29 @@ type Decision struct {
 	BodyResults []*contract.BodyInspectionMatch
 	// Inspection is the pre-forward inspection record, set by capture.
 	Inspection *contract.BodyInspection
+	// Deferred are the policies and detection rules whose body clause the
+	// inspected prefix left undecided and the rest of the body can decide
+	// (a decision with a body only). They are in none of the fields above:
+	// capture decides them as the body is forwarded.
+	Deferred []*DeferredBody
+}
+
+// DeferredBody is a deny policy or a detection rule whose body clause is
+// decided as the request body arrives.
+type DeferredBody struct {
+	Stream *bodymatch.Stream
+	// Kind is "denied" for an enforced deny, which stops the request,
+	// "would_deny" for a simulated one and "detected" for a detection
+	// rule, which stop nothing.
+	Kind string
+	// IndeterminateMatches: a body that cannot be decided counts as
+	// matched (the clause does not pass what it cannot decide).
+	IndeterminateMatches bool
+	Deny                 Deny                    // Kind denied or would_deny
+	Detection            contract.DetectionMatch // Kind detected
+	// Result is the clause's result in the decision's BodyResults, nil for
+	// a detection rule. Capture completes it.
+	Result *contract.BodyInspectionMatch
 }
 
 // Deny describes a Sentry-generated denial.
@@ -253,6 +276,32 @@ func New(cfg Config, sp *spool.Spool, next http.Handler, log *slog.Logger) *Midd
 
 type discard struct{}
 
+// gatedWriter passes on what is written to it while open says so, and drops
+// the rest.
+type gatedWriter struct {
+	w    io.Writer
+	open func() bool
+}
+
+func (g gatedWriter) Write(p []byte) (int, error) {
+	if !g.open() {
+		return len(p), nil
+	}
+	return g.w.Write(p)
+}
+
+// guardBody puts the forwarding of a request body under the clauses a
+// decision deferred, whose streams have read the inspected prefix. It
+// returns nil when the decision deferred nothing.
+func guardBody(tap *bodyTap, decision *Decision, body *bodymatch.Body) *bodyGuard {
+	if len(decision.Deferred) == 0 {
+		return nil
+	}
+	g := newBodyGuard(decision.Deferred, int64(len(body.Prefix)))
+	tap.guardWith(g)
+	return g
+}
+
 func (discard) Write(p []byte) (int, error) { return len(p), nil }
 
 // SetDecider installs the policy evaluator (PF-09 executor).
@@ -266,7 +315,12 @@ func (m *Middleware) Wait() { m.sealing.Wait() }
 
 type ctxKey int
 
-const txKey ctxKey = iota
+const (
+	txKey ctxKey = iota
+	// guardKey carries the request's body guard to the proxy's error
+	// handler.
+	guardKey
+)
 
 // peer describes the connection and client of one request: from the
 // connection layer when the gateway's listeners accepted it, otherwise (a
@@ -396,6 +450,19 @@ func stripH2CUpgrade(h http.Header) bool {
 // be reached or failed, so Sentry generates the response.
 func ErrorHandler(log *slog.Logger) func(http.ResponseWriter, *http.Request, error) {
 	return func(w http.ResponseWriter, r *http.Request, err error) {
+		if g, ok := r.Context().Value(guardKey).(*bodyGuard); ok {
+			if deny := g.deny(); deny != nil {
+				// The request failed at the upstream because a policy stopped its body
+				// on the way: the answer is the policy's, as for any denial.
+				if st, ok := r.Context().Value(txKey).(*txState); ok {
+					st.mu.Lock()
+					st.origin, st.reason = contract.OriginSentry, "policy_deny"
+					st.mu.Unlock()
+				}
+				writeSentry(w, deny.Status, "denied", deny.PolicyID, deny.Revision)
+				return
+			}
+		}
 		if st, ok := r.Context().Value(txKey).(*txState); ok {
 			st.mu.Lock()
 			st.origin = contract.OriginSentry
@@ -516,6 +583,13 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var preTap *bodyTap
 	var preDT *deferredTee
 	var preInspected bool
+	// guard decides, as the body is forwarded, the body clauses the
+	// inspected prefix left undecided. conditional: a hit_only request
+	// that is no hit unless the guard makes it one; it is recorded only
+	// then, and without its body.
+	var guard *bodyGuard
+	var conditional, shaped bool
+	var shapePrefix []byte
 	if m.cfg.CaptureMode == CaptureModeHitOnly {
 		var bodyPrefix []byte
 		if inspectBody {
@@ -536,12 +610,18 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			decision.Inspection = insp
 			bodyPrefix = body.Prefix
 			preInspected = true
+			if probe == nil && refused == nil {
+				guard = guardBody(preTap, &decision, body)
+			}
 		}
 		builtinHit := probe == nil && refused == nil && r.Method != http.MethodConnect &&
 			httprules.MatchesRequest(rawPath, pathRes, rawQuery, bodyPrefix)
 		isHit := decision.Deny != nil || len(decision.Matches) > 0 || len(decision.Detections) > 0 ||
 			builtinHit || probe != nil || refused != nil || r.Method == http.MethodConnect
-		if !isHit {
+		if !isHit && guard != nil {
+			conditional, shaped, shapePrefix = true, !m.shapeExcluded(client), bodyPrefix
+			preDT.Drop()
+		} else if !isHit {
 			if preDT != nil {
 				preDT.Drop()
 			}
@@ -574,6 +654,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			r.Body = tap
 			body, _, release := m.inspect(r, tap, decision.NeedsBody)
 			decision = decide(body)
+			if probe == nil && refused == nil {
+				guard = guardBody(tap, &decision, body)
+			}
 			defer func() {
 				tap.finish(rc, time.Millisecond, 0, true)
 				release()
@@ -581,7 +664,13 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		} else if preTap != nil {
 			defer preTap.finish(http.NewResponseController(w), time.Millisecond, 0, true)
 		}
+		if guard != nil {
+			r = r.WithContext(context.WithValue(r.Context(), guardKey, guard))
+		}
 		m.serveUncaptured(w, r, reason, decision, probe, refused)
+		if guard != nil && guard.deny() != nil {
+			m.Stats.Denied.Add(1)
+		}
 		return
 	}
 	m.Stats.Captured.Add(1)
@@ -602,7 +691,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var tap *bodyTap
 	if preTap != nil {
 		tap = preTap
-		preDT.Attach(capture.Writer(contract.PartRequestBody))
+		if !conditional {
+			preDT.Attach(capture.Writer(contract.PartRequestBody))
+		}
 	} else {
 		tap = m.newTap(r, capture.Writer(contract.PartRequestBody), rc)
 		if r.Body != nil && r.Body != http.NoBody {
@@ -621,8 +712,19 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		decision.Inspection = insp
+		if probe == nil && refused == nil {
+			guard = guardBody(tap, &decision, body)
+		}
 	}
-	resp := newResponseTap(w, capture.Writer(contract.PartResponseBody), func(c net.Conn, br *bufio.Reader) *upgradeConn {
+	if guard != nil {
+		r = r.WithContext(context.WithValue(r.Context(), guardKey, guard))
+	}
+	respBody := capture.Writer(contract.PartResponseBody)
+	if conditional {
+		// The answer to a request that is no hit is not kept; the answer to one the guard denies is.
+		respBody = gatedWriter{w: respBody, open: func() bool { return guard.deny() != nil }}
+	}
+	resp := newResponseTap(w, respBody, func(c net.Conn, br *bufio.Reader) *upgradeConn {
 		return &upgradeConn{Conn: c, buffered: br, c2s: capture.Writer(contract.PartUpgradeClient), s2c: capture.Writer(contract.PartUpgradeServer), idle: m.cfg.UpgradeIdle}
 	})
 	forwarding := probe == nil && refused == nil && r.Method != http.MethodConnect && decision.Deny == nil
@@ -631,7 +733,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		resp.completionProtocol = completionProtocol(r, headers)
 		resp.liveStarted = capture.LiveStarted
 	}
-	if m.cfg.Live != nil && forwarding {
+	if m.cfg.Live != nil && forwarding && !conditional {
 		capture.EnableLive(requestID, *m.cfg.Live, func() contract.ProducerRecord {
 			rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, endInProgress, false, resp, st, decision, nil, pathRes, queryRes, false, contract.DispositionForwarded)
 			openStage(&rec)
@@ -701,13 +803,47 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// upstream response cannot be allowed to look successful.
 		aborted = true
 	}
+	// What the guard decided while the body was forwarded is now part of the decision.
+	hit, lateDeny := false, false
+	if guard != nil {
+		hit = guard.finish(&decision)
+		if guard.deny() != nil {
+			lateDeny = true
+			m.Stats.Denied.Add(1)
+			disposition = contract.DispositionDenied
+			st.mu.Lock()
+			answered := st.reason == "policy_deny"
+			st.mu.Unlock()
+			if !answered {
+				// The upstream had begun to answer before the body was denied. The
+				// request never completed there, and its answer is not passed off as
+				// the answer to a request that was let through.
+				aborted = true
+			}
+		}
+	}
 	var end string
 	if earlyBlock {
 		end = tap.finish(rc, m.cfg.DenyDrainTimeout, m.cfg.DenyDrainBytes, expectContinue || m.cfg.DenyDrainBytes == 0)
+	} else if lateDeny {
+		end = tap.finish(rc, m.cfg.DenyDrainTimeout, m.cfg.DenyDrainBytes, false)
 	} else if !resp.hijacked {
 		end = tap.finish(rc, m.cfg.DrainTimeout, m.cfg.DrainMaxBytes, false)
 	} else {
 		end = tap.finish(nil, time.Millisecond, 0, true)
+	}
+	if conditional && !hit {
+		// Nothing matched: the request was not a hit, and leaves no record.
+		capture.Abandon()
+		m.Stats.Captured.Add(-1)
+		m.Stats.PassedUncaptured.Add(1)
+		if shaped {
+			m.recordShape(observed, r, pathRes, queryRes, shapePrefix, resp.status)
+		}
+		if aborted {
+			panic(http.ErrAbortHandler)
+		}
+		return
 	}
 	rec := m.buildRecord(r, pr, headers, observed, declared, expectContinue, tap, end, earlyBlock, resp, st, decision, probe, pathRes, queryRes, aborted, disposition)
 	rec.HTTP.Request.Modifications = reqMods

@@ -285,7 +285,7 @@ func TestBodyControlDeniesBeforeUpstream(t *testing.T) {
 	// Evidence: the denial and the pass, with counters and outcomes.
 	rec, insp := inspectionOf(t, env, "m-1")
 	h := rec.HTTP
-	if insp == nil || insp.Mode != contract.InspectModePreForward || insp.Matcher != contract.BodyMatcherVersion || insp.LimitBytes != 4096 ||
+	if insp == nil || insp.Mode != contract.InspectModePreForward || insp.Matcher != contract.BodyMatcherVersionV2 || insp.LimitBytes != 4096 ||
 		insp.InspectedBytes != int64(len(match)) || !insp.BodyComplete || insp.StopReason != contract.InspectStopEnd || len(insp.Results) != 1 {
 		t.Fatalf("inspection record %+v", insp)
 	}
@@ -816,7 +816,7 @@ func TestBodyControlMatcherVersionRevalidation(t *testing.T) {
 		t.Fatal(err)
 	}
 	got := b.waitState(t, a.ActionID, contract.StateRevoking, contract.StateReverted)
-	if !strings.Contains(got.EndReason, "body matcher drost.sentry.body-matcher.v0 is not this platform's") {
+	if !strings.Contains(got.EndReason, "body matcher drost.sentry.body-matcher.v0 is not one this platform implements") {
 		t.Fatalf("end reason %q", got.EndReason)
 	}
 }

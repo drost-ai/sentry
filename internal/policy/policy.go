@@ -88,6 +88,9 @@ type Detail struct {
 	// BodyPassed: the body was indeterminate and the clause's
 	// on_indeterminate is pass, so the policy does not apply.
 	BodyPassed bool
+	// BodyStreamed: the body clause was decided on the body beyond its
+	// inspected prefix (EvaluateWhole).
+	BodyStreamed bool
 }
 
 // Evaluate returns the raw outcome; Matches turns Indeterminate into a
@@ -112,6 +115,44 @@ func EvaluateDetail(m *contract.CompiledMatch, r *Request) Detail {
 		}
 	}
 	d := Detail{Outcome: out, Body: &res}
+	switch res.Outcome {
+	case contract.InspectNoMatch:
+		d.Outcome = NoMatch
+	case contract.InspectIndeterminate:
+		if m.Body.OnIndeterminate == contract.BodyIndeterminatePass {
+			d.Outcome, d.BodyPassed = NoMatch, true
+		} else {
+			d.Outcome = Indeterminate
+		}
+	}
+	return d
+}
+
+// EvaluateWhole evaluates a policy over a request whose whole body is known,
+// as a gateway decides one that it forwards: on the inspected prefix (r.Body)
+// and, where that leaves undecided a clause that can be decided on the parts
+// of a longer body, on the rest of the body too. rest is the body after
+// r.Body.Prefix.
+func EvaluateWhole(m *contract.CompiledMatch, r *Request, rest []byte) Detail {
+	d := EvaluateDetail(m, r)
+	if d.Body == nil || r.Body == nil || d.Body.Outcome != contract.InspectIndeterminate || d.Body.Reason != contract.InspectOverBudget {
+		return d
+	}
+	metadata := MetadataOutcome(m, r)
+	bm, err := bodymatch.For(m.Body)
+	if err != nil || metadata != Match {
+		return d
+	}
+	st := bm.Stream(r.Body)
+	if st == nil {
+		return d
+	}
+	if _, decided := st.Result(); !decided {
+		st.Write(rest)
+		st.End()
+	}
+	res, _ := st.Result()
+	d = Detail{Outcome: Match, Body: &res, BodyStreamed: true}
 	switch res.Outcome {
 	case contract.InspectNoMatch:
 		d.Outcome = NoMatch

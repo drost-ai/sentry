@@ -485,7 +485,7 @@ type CompiledLiteral struct {
 // CompiledBody is the gateway form of a body clause.
 type CompiledBody struct {
 	Representation         string               `json:"representation" schema:"enum=payload_bytes.v1"`
-	Matcher                string               `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1"`
+	Matcher                string               `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1|drost.sentry.body-matcher.v2"`
 	Mode                   string               `json:"mode" schema:"enum=pre_forward"`
 	Literals               []CompiledLiteral    `json:"literals,omitempty" schema:"maxItems=8"`
 	Pattern                string               `json:"pattern,omitempty" schema:"maxLength=256"`
@@ -502,7 +502,7 @@ func (b *CompiledBody) Validate() error {
 	if b.Representation != RepresentationPayloadBytes || b.Mode != InspectModePreForward {
 		return errors.New("unsupported body representation or inspection mode")
 	}
-	if b.Matcher != BodyMatcherVersion {
+	if !KnownBodyMatcher(b.Matcher) {
 		return fmt.Errorf("unsupported body matcher %q", b.Matcher)
 	}
 	if len(b.Literals) == 0 && b.Pattern == "" && len(b.Multipart) == 0 && len(b.JSON) == 0 && len(b.Form) == 0 {

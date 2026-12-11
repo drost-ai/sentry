@@ -30,7 +30,7 @@ import (
 // features names what this build understands, so a caller can refuse a build
 // that would silently ignore part of a sample (an older build drops
 // body_base64 and matches an empty body).
-var features = []string{"body_base64", "body_form", "body_json", "body_multipart", "conditions", "field_length", "field_negation", "indeterminate_reason", "query_map_encoding", "strict_samples"}
+var features = []string{"body_base64", "body_form", "body_json", "body_multipart", "body_stream", "conditions", "field_length", "field_negation", "indeterminate_reason", "query_map_encoding", "strict_samples"}
 
 type sampleRequest struct {
 	Label       string            `json:"label,omitempty"`
@@ -70,6 +70,10 @@ type sampleResult struct {
 	// BodyPassed: the body was indeterminate and on_indeterminate is pass,
 	// so the predicate did not apply to this request.
 	BodyPassed bool `json:"body_passed,omitempty"`
+	// BodyStreamed: the body is longer than the inspection limit, and the
+	// clause was decided on its parts as a gateway decides them while it
+	// forwards the body.
+	BodyStreamed bool `json:"body_streamed,omitempty"`
 	// BodyBytes is the length of the body the sample carried.
 	BodyBytes       int   `json:"body_bytes"`
 	ExpectMatch     *bool `json:"expect_match,omitempty"`
@@ -77,9 +81,13 @@ type sampleResult struct {
 }
 
 type matchReport struct {
-	Valid    bool                    `json:"valid"`
-	Error    string                  `json:"error,omitempty"`
-	Features []string                `json:"features"`
+	Valid    bool     `json:"valid"`
+	Error    string   `json:"error,omitempty"`
+	Features []string `json:"features"`
+	// Matcher is the body matcher this build decides with. What it says of a
+	// request body is what a gateway does only if the gateway decides with
+	// the same one (the platform's is in GET /v1/capabilities).
+	Matcher  string                  `json:"matcher"`
 	Compiled *contract.CompiledMatch `json:"compiled,omitempty"`
 	// Conditions is the predicate's clause count, as a grant's
 	// max_predicate_conditions counts it.
@@ -114,10 +122,10 @@ func run(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *listFeatures {
-		return write(stdout, matchReport{Valid: true, Features: features, AllExpectationsPassed: true}, 0)
+		return write(stdout, matchReport{Valid: true, Features: features, Matcher: bodymatch.Version, AllExpectationsPassed: true}, 0)
 	}
 	fail := func(code int, format string, a ...any) int {
-		return write(stdout, matchReport{Valid: false, Features: features, Error: fmt.Sprintf(format, a...)}, code)
+		return write(stdout, matchReport{Valid: false, Features: features, Matcher: bodymatch.Version, Error: fmt.Sprintf(format, a...)}, code)
 	}
 	if *predPath == "" {
 		return fail(2, "-predicate flag is required")
@@ -152,6 +160,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	}
 
 	rep := matchReport{
+		Matcher:               bodymatch.Version,
 		Valid:                 true,
 		Features:              features,
 		Compiled:              &compiled,
@@ -282,33 +291,29 @@ func evaluateSample(idx int, sr sampleRequest, compiled *contract.CompiledMatch)
 		return sampleResult{}, err
 	}
 	req := policy.FromHTTP(method, uri, hdr)
+	var rest []byte // the body beyond what a gateway holds for inspection
 	if compiled.Body != nil {
 		maxB := compiled.Body.MaxInspectBytes
 		if maxB <= 0 {
 			maxB = int64(len(bodyBytes))
 		}
-		if int64(len(bodyBytes)) <= maxB {
-			req.Body = &bodymatch.Body{
-				Prefix:          bodyBytes,
-				Complete:        true,
-				ContentEncoding: hdr.Values("Content-Encoding"),
-				ContentType:     hdr.Get("Content-Type"),
-				ContentTypes:    hdr.Values("Content-Type"),
-			}
-		} else {
-			req.Body = &bodymatch.Body{
-				Prefix:          bodyBytes[:maxB],
-				Complete:        false,
-				Stop:            contract.InspectStopLimit,
-				ContentEncoding: hdr.Values("Content-Encoding"),
-				ContentType:     hdr.Get("Content-Type"),
-				ContentTypes:    hdr.Values("Content-Type"),
-			}
+		req.Body = &bodymatch.Body{
+			Prefix:          bodyBytes,
+			Complete:        true,
+			ContentEncoding: hdr.Values("Content-Encoding"),
+			ContentType:     hdr.Get("Content-Type"),
+			ContentTypes:    hdr.Values("Content-Type"),
+		}
+		if int64(len(bodyBytes)) > maxB {
+			req.Body.Prefix, req.Body.Complete, req.Body.Stop = bodyBytes[:maxB], false, contract.InspectStopLimit
+			rest = bodyBytes[maxB:]
 		}
 	}
 
-	detail := policy.EvaluateDetail(compiled, &req)
-	matched, _ := policy.Matches(compiled, &req)
+	// As a gateway decides a request it forwards: on the inspected prefix, and where a clause
+	// on the parts of a longer body is left undecided by it, on the rest of the body as well.
+	detail := policy.EvaluateWhole(compiled, &req, rest)
+	matched := detail.Outcome == policy.Match || detail.Outcome == policy.Indeterminate && compiled.OnIndeterminate == "match"
 	outLabel := "no_match"
 	switch detail.Outcome {
 	case policy.Match:
@@ -335,6 +340,7 @@ func evaluateSample(idx int, sr sampleRequest, compiled *contract.CompiledMatch)
 		Outcome:         outLabel,
 		Matched:         matched,
 		BodyPassed:      detail.BodyPassed,
+		BodyStreamed:    detail.BodyStreamed,
 		BodyBytes:       len(bodyBytes),
 		ExpectMatch:     sr.ExpectMatch,
 		ExpectationPass: expPass,

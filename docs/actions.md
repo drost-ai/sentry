@@ -443,7 +443,7 @@ The clause is indeterminate, with the reason in the record, and
 
 | Reason | When |
 |---|---|
-| `over_budget` | the body is longer than `max_inspect_bytes` and nothing in the inspected part matched: the field may occur again further on. Also a multipart body of more than 64 parts |
+| `over_budget` | the body is longer than `max_inspect_bytes`, nothing in the inspected part matched, and the clause cannot be decided on the rest of it (below); a named part longer than `max_inspect_bytes`; a multipart body of more than 64 parts |
 | `malformed_multipart` | no boundary; the boundary occurring anywhere it is not a delimiter beyond doubt (after a bare LF or CR, in the middle of a line, first in a part's content, followed by anything but CRLF or the closing dashes); a header line that does not end in CRLF; anything but white space after the closing delimiter; a body that ends before it; a part with two `Content-Disposition` headers, an encoded or repeated parameter, a part charset other than UTF-8, a `Content-Transfer-Encoding` |
 | `malformed_json` | not valid JSON, a byte-order mark, anything after the value |
 | `duplicate_json_key` | an object gives a key twice, anywhere in the body: parsers disagree on which wins |
@@ -458,13 +458,41 @@ JSON whatever its `Content-Type` says. Where `json` is the clause's only
 group, a body that is neither JSON, multipart, form-encoded nor empty is
 `malformed_json`.
 
-**The inspection limit and uploads.** `over_budget` has no good answer on a
-route that takes large bodies. With `on_indeterminate: deny`, every body
-longer than the limit is denied: on an upload route, every real file. With
-`pass`, a client that puts a large part ahead of the field is never
-inspected. A clause on such a route should be installed knowing which of the
-two it does. `max_inspect_bytes` is not a bound on a field: use
-`longer_than`.
+**Bodies longer than the inspection limit.** What decides them depends on
+what the clause is made of.
+
+- A clause of `multipart` conditions, with or without `json` and `form`
+  groups and with no literal or pattern, is decided on a multipart body of
+  any length. The gateway decides what it can on the inspected prefix and
+  goes on deciding as it forwards the rest
+  ([gateway capture](gateway-capture.md#deciding-a-longer-upload-as-it-arrives)):
+  a part that a condition is on is held, up to `max_inspect_bytes`, until it
+  is judged, and the end of the body is held until all of it is. A request it
+  denies this way had begun to reach the upstream and never completes there;
+  the part that decided it is not forwarded. The clause's result in the
+  record says `streamed`. So `max_inspect_bytes` bounds a named part, and a
+  file of any size beside it changes nothing. A named part longer than the
+  bound is `over_budget`, unless a `longer_than` condition on it decides.
+- A literal or a pattern is searched for in the inspected prefix only, and a
+  `json` or `form` body is read whole or not at all. On these a body longer
+  than the limit with no match in its prefix is `over_budget`: with
+  `on_indeterminate: deny` every such body is denied, with `pass` a client
+  that pads the body is never inspected. A clause on a route that takes
+  large bodies of these kinds should be installed knowing which it does.
+
+`max_inspect_bytes` is not a bound on a field: use `longer_than`.
+
+### Matcher versions
+
+A compiled clause names the matcher that decides it. A clause with
+conditions on fields is compiled for `drost.sentry.body-matcher.v2`; one of
+literals and a pattern alone stays `drost.sentry.body-matcher.v1`, whose
+semantics v2 includes. A gateway refuses a policy set that names a matcher
+it does not implement, so a gateway from before field conditions does not
+enforce what would be left of such a clause. `GET /v1/capabilities` gives the
+platform's matcher under `actions[].body.matcher`, and `sentry-match
+-features` lists `body_stream` when the offline matcher decides long
+multipart bodies as a gateway of that version does.
 
 ### Verification
 

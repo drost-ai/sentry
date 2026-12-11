@@ -225,7 +225,7 @@ func ImplementedActions() []ActionCapability {
 	if CapabilityStatus("actions.body_content_patch") == StatusImplemented {
 		common.MatchFields = append(common.MatchFields, "body")
 		common.ClauseRequires["body"] = CapBodyPredicate
-		common.Body = &BodyCapability{Representations: []string{RepresentationPayloadBytes}, Matcher: BodyMatcherVersion, InspectionModes: []string{InspectModePreForward},
+		common.Body = &BodyCapability{Representations: []string{RepresentationPayloadBytes}, Matcher: BodyMatcherVersionV2, InspectionModes: []string{InspectModePreForward},
 			MaxLiterals: MaxBodyLiterals, MinLiteralBytes: MinBodyLiteralBytes, MaxLiteralBytes: MaxBodyLiteralBytes, MaxPatternBytes: MaxBodyPatternBytes,
 			MaxPatternInstructions: MaxBodyPatternInsts, MaxPatternRepeat: MaxBodyPatternRepeat, MaxPatternCost: MaxBodyPatternCost, MaxInspectBytes: CeilingMaxInspectBytes,
 			LiteralHandleKinds: []string{BodyFragmentHandleKind, BodyFormValueHandleKind}}

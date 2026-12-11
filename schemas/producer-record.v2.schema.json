@@ -195,7 +195,8 @@
         },
         "matcher": {
           "enum": [
-            "drost.sentry.body-matcher.v1"
+            "drost.sentry.body-matcher.v1",
+            "drost.sentry.body-matcher.v2"
           ],
           "type": "string"
         },
@@ -260,7 +261,8 @@
             "indeterminate_passed",
             "exempted",
             "would_exempt",
-            "not_exempted"
+            "not_exempted",
+            "not_decided"
           ],
           "type": "string"
         },
@@ -297,6 +299,9 @@
         "revision": {
           "minimum": 1,
           "type": "integer"
+        },
+        "streamed": {
+          "type": "boolean"
         }
       },
       "required": [

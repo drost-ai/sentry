@@ -141,8 +141,8 @@ func bodyBinding(tx *store.Tx, rec *actionRecord, cfg contract.TargetConfig) str
 	b := pol.Match.Body
 	insp := cfg.Inspection()
 	switch {
-	case b.Matcher != contract.BodyMatcherVersion:
-		return fmt.Sprintf("body matcher %s is not this platform's %s", b.Matcher, contract.BodyMatcherVersion)
+	case !contract.KnownBodyMatcher(b.Matcher):
+		return fmt.Sprintf("body matcher %s is not one this platform implements", b.Matcher)
 	case insp == nil:
 		return "the target no longer configures body_inspection"
 	case b.MaxInspectBytes > insp.MaxInspectBytes:

@@ -317,8 +317,7 @@ anything**:
 - When capture is unavailable the gateway still inspects and enforces body
   policies; nothing is recorded but the capture gap.
 - Policies are evaluated locally from the installed set; no model or agent
-  is consulted in the request path. Streaming / late-termination inspection
-  and content decoding are not implemented.
+  is consulted in the request path. Content decoding is not implemented.
 - A body clause may hold named fields of the body to conditions instead of
   searching its bytes: parts of a `multipart/form-data` body, fields of a
   JSON body, fields of a form-encoded body
@@ -327,6 +326,47 @@ anything**:
   frameworks would read differently is indeterminate, with its reason in the
   record (`malformed_multipart`, `malformed_json`, `duplicate_json_key`,
   `json_too_deep`, `json_too_wide`, `malformed_form`).
+
+### Deciding a longer upload as it arrives
+
+A body longer than the inspected prefix leaves most clauses undecided
+(`over_budget`). A clause that is made of conditions on the parts of a
+multipart body, and searches no bytes, need not be: where the prefix leaves
+such a clause undecided, and nothing else about the request is, the gateway
+forwards the request and goes on reading the body ahead of what it forwards.
+
+- Every byte passes the clause before it may be forwarded. The content of a
+  part that a condition is on is held, up to the clause's
+  `max_inspect_bytes`, until the part has ended and is judged. Other parts
+  (the file) are forwarded as they arrive. The closing delimiter is held
+  until the whole body is decided.
+- When an enforced deny matches, or cannot decide and fails closed, nothing
+  more is forwarded. The upstream's request ends short of its declared
+  length, or without its last chunk, and the client is answered with the
+  policy's denial, as for a request denied before forwarding. The part that
+  decided was never sent. What preceded it was: an upstream that acts on a
+  multipart body before it has all of it may have acted on those parts, and
+  a deny that must stop the request before any byte reaches the upstream is
+  one whose conditions are met within the inspected prefix.
+- If the upstream had begun to answer before the body was denied, its answer
+  is not passed off as the answer to a completed request: the client's
+  response is aborted.
+- A simulated deny and a detection rule are decided the same way and hold
+  nothing back.
+- The record's `decision.body_inspection.results[]` marks each such result
+  `streamed`. A clause the request ended before deciding (the client left;
+  another policy denied) is `not_decided`. The request body's counters show
+  how much was forwarded.
+- In `hit_only` mode a request with such a clause pending is not yet a hit.
+  If nothing matches by the end it leaves no record. If something does, the
+  record is written without the request body, which was not kept.
+- Memory is the inspection reservation, held as before until the request is
+  answered: one held part, the lookahead for a delimiter and one read.
+
+The body is read strictly while this is done
+([actions](actions.md#what-is-indeterminate)): a boundary that is not an
+unmistakable delimiter leaves the clause undecided wherever in the body it
+is.
 
 ## Route shapes (`hit_only`)
 

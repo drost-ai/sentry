@@ -173,6 +173,46 @@ func TestReportCarriesFeaturesAndConditions(t *testing.T) {
 	if code := run([]string{"-features"}, &stdout, &stderr); code != 0 || !strings.Contains(stdout.String(), `"body_base64"`) {
 		t.Fatalf("-features: code %d, %s", code, stdout.String())
 	}
+	// It says which body matcher it decides with, so that a caller can refuse to take its word for a
+	// gateway that decides with another.
+	if rep.Matcher != "drost.sentry.body-matcher.v2" || !strings.Contains(stdout.String(), `"matcher": "drost.sentry.body-matcher.v2"`) {
+		t.Fatalf("matcher %q, -features %s", rep.Matcher, stdout.String())
+	}
+}
+
+// A sample's body is decided as a gateway decides it. Beyond the inspection
+// limit that depends on the clause: conditions on the parts of an upload are
+// decided on the rest of the body, a literal is not.
+func TestABodyLongerThanTheLimitIsDecidedAsAGatewayDecidesIt(t *testing.T) {
+	const boundary = "XbX"
+	upload := func(note string) string {
+		var b bytes.Buffer
+		b.WriteString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.bin\"\r\n\r\n")
+		b.Write(bytes.Repeat([]byte{0xff, 0x00, 'x'}, 30000)) // 90 kB, more than is inspected
+		b.WriteString("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n" + note + "\r\n--" + boundary + "--\r\n")
+		return base64.StdEncoding.EncodeToString(b.Bytes())
+	}
+	samples := []map[string]any{
+		{"label": "benign", "method": "POST", "path": "/api/upload", "content_type": "multipart/form-data; boundary=" + boundary, "body_base64": upload("Thanks, all good.")},
+		{"label": "attack", "method": "POST", "path": "/api/upload", "content_type": "multipart/form-data; boundary=" + boundary, "body_base64": upload("x' OR pg_sleep(5)--")},
+	}
+	route := `"methods":["POST"],"route":{"path":{"op":"exact","value":"/api/upload"}}`
+	field, _ := match(t, `{`+route+`,"body":{"representation":"payload_bytes.v1","max_inspect_bytes":65536,"on_indeterminate":"deny",
+		"multipart":[{"name":"note","op":"not_regex","value":"[A-Za-z0-9 .,-]{0,80}"}]}}`, samples)
+	if !field.Valid || len(field.Results) != 2 {
+		t.Fatalf("report %+v", field)
+	}
+	if benign, attack := field.Results[0], field.Results[1]; benign.Outcome != "no_match" || benign.Matched || !benign.BodyStreamed ||
+		attack.Outcome != "match" || !attack.Matched || !attack.BodyStreamed {
+		t.Fatalf("a field of a long upload: benign %+v, attack %+v", benign, attack)
+	}
+	literal, _ := match(t, `{`+route+`,"body":{"representation":"payload_bytes.v1","max_inspect_bytes":65536,"on_indeterminate":"deny",
+		"literals":[{"text":"pg_sleep"}]}}`, samples)
+	for _, result := range literal.Results {
+		if result.Outcome != "indeterminate" || !result.Matched || result.BodyStreamed || len(result.Reasons) != 1 || result.Reasons[0] != "body:over_budget" {
+			t.Fatalf("a literal beyond the limit: %+v", result)
+		}
+	}
 }
 
 func TestFailedExpectationExitsThree(t *testing.T) {

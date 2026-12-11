@@ -18,6 +18,11 @@ const pumpChunk = 32 << 10
 // keep reading the request body after the gateway has finished proxying.
 var errForwardingEnded = errors.New("sentry: request body forwarding ended")
 
+// errBodyDenied is returned to the upstream transport when a policy denied
+// the request on a part of its body that arrived after forwarding began. The
+// transport fails the request there: the upstream never has the whole body.
+var errBodyDenied = errors.New("sentry: request denied on its body as it arrived")
+
 type chunk struct {
 	data []byte
 	err  error
@@ -55,8 +60,14 @@ type bodyTap struct {
 	stopOnce  sync.Once
 	pumpDone  chan struct{}
 
-	cur               []byte
-	rest              []byte // read ahead by inspection beyond its buffer
+	cur  []byte
+	rest []byte // read ahead by inspection beyond its buffer
+	// guard, when set, decides what of the body may be forwarded. held is
+	// what it has been given and has not let go; guardEnd, that it was
+	// told the body ended.
+	guard             *bodyGuard
+	held              []byte
+	guardEnd          bool
 	draining          atomic.Bool
 	received          atomic.Int64
 	forwarded         atomic.Int64
@@ -191,8 +202,67 @@ func (t *bodyTap) pump() {
 	}
 }
 
+// guardWith puts the body's forwarding under a guard whose clauses have read
+// the inspected prefix. Nothing has been forwarded yet.
+func (t *bodyTap) guardWith(g *bodyGuard) {
+	t.guard = g
+	t.held, t.cur = t.cur, nil
+}
+
+// readGuarded serves the upstream transport under a guard: every byte is
+// given to the guard before it may be forwarded, and only what the guard has
+// let go is.
+func (t *bodyTap) readGuarded(p []byte) (int, error) {
+	for {
+		if t.draining.Load() {
+			return 0, errForwardingEnded
+		}
+		if n := min(int64(len(t.held)), t.guard.safe()-t.forwarded.Load()); n > 0 {
+			n := copy(p, t.held[:n])
+			t.held = t.held[n:]
+			t.forwarded.Add(int64(n))
+			return n, nil
+		}
+		if t.guard.deny() != nil {
+			return 0, errBodyDenied
+		}
+		if t.guardEnd {
+			return 0, io.EOF
+		}
+		data := t.rest
+		if t.rest = nil; len(data) == 0 {
+			t.start()
+			var c chunk
+			select {
+			case c = <-t.chunks:
+			case <-t.stop:
+				return 0, errForwardingEnded
+			}
+			if c.err != nil {
+				// Put the terminal chunk back for any later reader.
+				select {
+				case t.chunks <- c:
+				default:
+				}
+				if c.err != io.EOF {
+					return 0, c.err
+				}
+				t.guard.end()
+				t.guardEnd = true
+				continue
+			}
+			data = c.data
+		}
+		t.held = append(t.held, data...)
+		t.guard.write(data)
+	}
+}
+
 // Read serves the upstream transport.
 func (t *bodyTap) Read(p []byte) (int, error) {
+	if t.guard != nil {
+		return t.readGuarded(p)
+	}
 	if t.draining.Load() {
 		return 0, errForwardingEnded
 	}

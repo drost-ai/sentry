@@ -247,8 +247,16 @@ func TestCompiledLanguageGating(t *testing.T) {
 	if err := (&CompiledMatch{Language: PolicyLanguageV2, Body: body, OnIndeterminate: "match"}).Validate(); err != nil {
 		t.Fatal(err)
 	}
+	// A clause with conditions on fields is compiled for the second matcher, which this build
+	// implements. A build that does not refuses it here, and does not enforce what is left of it.
+	fields := *body
+	fields.Matcher, fields.Literals = BodyMatcherVersionV2, nil
+	fields.Multipart = []MultipartCondition{{Name: "note", Op: "present"}}
+	if err := (&CompiledMatch{Language: PolicyLanguageV2, Body: &fields, OnIndeterminate: "match"}).Validate(); err != nil {
+		t.Fatal(err)
+	}
 	unknown := *body
-	unknown.Matcher = "drost.sentry.body-matcher.v2"
+	unknown.Matcher = "drost.sentry.body-matcher.v3"
 	if err := (&CompiledMatch{Language: PolicyLanguageV2, Body: &unknown, OnIndeterminate: "match"}).Validate(); err == nil {
 		t.Error("unknown body matcher version accepted")
 	}

@@ -19,20 +19,35 @@ import (
 	"github.com/drost-ai/sentry/internal/testenv"
 )
 
+// shield is a gateway in front of an upstream, with body inspection
+// configured on its target and a grant for the defender to install body
+// clauses under.
+type shield struct {
+	t      *testing.T
+	env    *testenv.Env
+	grant  contract.Grant
+	digest string
+}
+
 // shieldedTarget starts a hit_only gateway in front of an upstream that
-// answers everything, with body inspection configured on the target and a
-// grant for the defender, and returns it with a function that enforces a
-// body clause on a route and waits for Sentry's own probes to verify it.
+// answers everything, and returns it with a function that enforces a body
+// clause on a route and waits for Sentry's own probes to verify it.
 func shieldedTarget(t *testing.T) (*testenv.Env, func(key, path string, body *contract.BodyClause)) {
 	t.Helper()
-	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	s := shieldedTargetWith(t, gatewayconfig.CaptureModeHitOnly, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.WriteHeader(http.StatusOK)
 	}))
+	return s.env, s.install
+}
+
+// shieldedTargetWith is a shield in a capture mode and in front of an
+// upstream of the caller's.
+func shieldedTargetWith(t *testing.T, mode string, upstream http.Handler) *shield {
+	t.Helper()
+	up := httptest.NewServer(upstream)
 	t.Cleanup(up.Close)
-	env := testenv.Start(t, testenv.Options{
-		FailurePolicy: contract.CaptureAvailabilityPreferred, CaptureMode: gatewayconfig.CaptureModeHitOnly, UpstreamOverride: up.URL,
-	})
+	env := testenv.Start(t, testenv.Options{FailurePolicy: contract.CaptureAvailabilityPreferred, CaptureMode: mode, UpstreamOverride: up.URL})
 	cfg := contract.TargetConfig{
 		Format:          contract.FormatTargetConfigV2,
 		Target:          "demo-web",
@@ -50,46 +65,81 @@ func shieldedTarget(t *testing.T) (*testenv.Env, func(key, path string, body *co
 	if err := env.AdminClient().Do(context.Background(), "PUT", "/v1/admin/targets/demo-web", cfg, nil); err != nil {
 		t.Fatalf("put target config: %v", err)
 	}
-	var grant contract.Grant
+	s := &shield{t: t, env: env}
 	if err := env.AdminClient().Do(context.Background(), "POST", "/v1/admin/grants", contract.GrantSpec{
 		Principal:    env.Principals["defender"].PrincipalID,
 		Targets:      []string{"demo-web"},
-		Capabilities: []string{contract.CapActionPreview, contract.CapRequestDeny, contract.CapBodyPredicate, contract.CapExternalProofCitation},
+		Capabilities: []string{contract.CapActionPreview, contract.CapRequestDeny, contract.CapBodyPredicate, contract.CapDetectionRuleManage, contract.CapExternalProofCitation},
 		Modes:        []string{contract.ModeSimulate, contract.ModeEnforce},
 		Constraints: contract.GrantConstraints{
 			MaxDurationSeconds: 3600, MaxConcurrentActions: 8, MaxActionsPerHour: 50, MaxImpactFraction: 1.0, OnInsufficientBaseline: "allow",
 			MinEvidenceDurability: contract.DurabilityLocalDurable, MaxEvidenceAgeSeconds: 3600, MaxPredicateConditions: 8, MaxBodyInspectBytes: 64 << 10,
 		},
-	}, &grant); err != nil {
+	}, &s.grant); err != nil {
 		t.Fatalf("create grant: %v", err)
 	}
 	sum := sha256.Sum256([]byte("proof"))
-	digest := hex.EncodeToString(sum[:])
-	return env, func(key, path string, body *contract.BodyClause) {
-		t.Helper()
-		pred := &contract.RequestPredicate{Methods: []string{"POST"}, Route: &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: path}}, Body: body}
-		var prev contract.ImpactPreview
-		if status := doStatus(t, env.Client("defender"), "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: pred}, &prev); status != http.StatusOK {
-			t.Fatalf("preview %s: %d", key, status)
-		}
-		var act contract.Action
-		if status := doStatus(t, env.Client("defender"), "POST", "/v1/actions", contract.ActionRequest{
-			Format: contract.FormatActionRequestV2, Type: contract.ActionRequestDeny, Target: "demo-web", Mode: contract.ModeEnforce, DurationSeconds: 600,
-			GrantID: grant.GrantID, GrantRevision: grant.Revision, PreviewID: prev.PreviewID,
-			Citations: contract.Citations{ExternalFindings: []contract.ExternalFindingCitation{{ExternalFindingID: "F-001", ProofDigest: digest}}},
-			Reason:    "shield " + key, IdempotencyKey: "shield-" + key, Deny: pred, AgentName: "drost-synthesizer", AgentVersion: "0.4.0",
-		}, &act); status != http.StatusCreated {
-			t.Fatalf("create action %s: %d", key, status)
-		}
-		var got contract.Action
-		env.WaitFor("Sentry verified "+key+" with its own probes", 30*time.Second, func() bool {
-			return env.Client("defender").Do(context.Background(), "GET", "/v1/actions/"+act.ActionID, nil, &got) == nil &&
-				(got.State == contract.StateVerified || got.State == contract.StateVerificationFailed)
-		})
-		if got.State != contract.StateVerified {
-			t.Fatalf("%s: state %s, verification %+v", key, got.State, got.Verification)
-		}
+	s.digest = hex.EncodeToString(sum[:])
+	return s
+}
+
+func (s *shield) predicate(path string, body *contract.BodyClause) *contract.RequestPredicate {
+	return &contract.RequestPredicate{Methods: []string{"POST"}, Route: &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: path}}, Body: body}
+}
+
+// act installs a body clause on a route as a deny in the given mode.
+func (s *shield) act(key, path, mode string, body *contract.BodyClause) contract.Action {
+	s.t.Helper()
+	pred := s.predicate(path, body)
+	var prev contract.ImpactPreview
+	if status := doStatus(s.t, s.env.Client("defender"), "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: pred}, &prev); status != http.StatusOK {
+		s.t.Fatalf("preview %s: %d", key, status)
 	}
+	var act contract.Action
+	if status := doStatus(s.t, s.env.Client("defender"), "POST", "/v1/actions", contract.ActionRequest{
+		Format: contract.FormatActionRequestV2, Type: contract.ActionRequestDeny, Target: "demo-web", Mode: mode, DurationSeconds: 600,
+		GrantID: s.grant.GrantID, GrantRevision: s.grant.Revision, PreviewID: prev.PreviewID,
+		Citations: contract.Citations{ExternalFindings: []contract.ExternalFindingCitation{{ExternalFindingID: "F-001", ProofDigest: s.digest}}},
+		Reason:    "shield " + key, IdempotencyKey: "shield-" + key, Deny: pred, AgentName: "drost-synthesizer", AgentVersion: "0.4.0",
+	}, &act); status != http.StatusCreated {
+		s.t.Fatalf("create action %s: %d", key, status)
+	}
+	return act
+}
+
+// install enforces a body clause on a route and waits for Sentry's own
+// probes to verify it.
+func (s *shield) install(key, path string, body *contract.BodyClause) {
+	s.t.Helper()
+	act := s.act(key, path, contract.ModeEnforce, body)
+	var got contract.Action
+	s.env.WaitFor("Sentry verified "+key+" with its own probes", 30*time.Second, func() bool {
+		return s.env.Client("defender").Do(context.Background(), "GET", "/v1/actions/"+act.ActionID, nil, &got) == nil &&
+			(got.State == contract.StateVerified || got.State == contract.StateVerificationFailed)
+	})
+	if got.State != contract.StateVerified {
+		s.t.Fatalf("%s: state %s, verification %+v", key, got.State, got.Verification)
+	}
+}
+
+// applied waits for the gateway to have a policy set newer than rev.
+func (s *shield) applied(rev uint64) {
+	s.t.Helper()
+	waitPolicyRev(s.t, s.env, rev+1)
+}
+
+// detect registers a detection rule with a body clause on a route.
+func (s *shield) detect(name, path string, body *contract.BodyClause) {
+	s.t.Helper()
+	rev := s.env.Gateway.Executor.Stats.LastAppliedRev.Load()
+	if status := doStatus(s.t, s.env.Client("defender"), "POST", "/v1/detection-rules", contract.DetectionRuleRequest{
+		Format: contract.FormatDetectionRuleRequest, Target: "demo-web", GrantID: s.grant.GrantID, GrantRevision: s.grant.Revision, RuleName: name,
+		ExternalFindingID: "F-001", ProofDigest: s.digest, Severity: "high", Class: contract.ClassAttempt, Predicate: *s.predicate(path, body),
+		Reason: "detector " + name, IdempotencyKey: "detect-" + name, AgentName: "drost-synthesizer", AgentVersion: "0.4.0",
+	}, nil); status != http.StatusCreated {
+		s.t.Fatalf("create detection rule %s: %d", name, status)
+	}
+	s.applied(rev)
 }
 
 // unsized hides a body's length, so that it is sent chunked.

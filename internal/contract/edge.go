@@ -91,9 +91,18 @@ const (
 	InspectStopResources = "resources_exhausted"
 	InspectStopNotRead   = "not_read"
 
-	// BodyMatcherVersion names the matching semantics of compiled body
-	// clauses (package bodymatch). A gateway rejects other versions.
+	// BodyMatcherVersion names the matching semantics of a compiled body
+	// clause of literals and a pattern over the inspected prefix (package
+	// bodymatch).
 	BodyMatcherVersion = "drost.sentry.body-matcher.v1"
+	// BodyMatcherVersionV2 is BodyMatcherVersion's semantics and, with
+	// them, conditions on named fields of multipart, JSON and form bodies:
+	// a multipart body is read strictly, and a clause of such conditions
+	// alone is decided on a body longer than the inspected prefix as the
+	// body arrives. A clause that has such conditions is compiled as v2,
+	// so that a gateway from before them refuses it and does not enforce
+	// what is left of it.
+	BodyMatcherVersionV2 = "drost.sentry.body-matcher.v2"
 
 	// RepresentationPayloadBytes is the only body representation in E02.
 	RepresentationPayloadBytes = "payload_bytes.v1"
@@ -106,7 +115,7 @@ const (
 type BodyInspection struct {
 	Mode           string                `json:"mode" schema:"enum=pre_forward"`
 	Representation string                `json:"representation" schema:"enum=payload_bytes.v1"`
-	Matcher        string                `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1"`
+	Matcher        string                `json:"matcher" schema:"enum=drost.sentry.body-matcher.v1|drost.sentry.body-matcher.v2"`
 	InspectedBytes int64                 `json:"inspected_bytes" schema:"min=0"`
 	LimitBytes     int64                 `json:"limit_bytes" schema:"min=0"`
 	BodyComplete   bool                  `json:"body_complete_within_limit"`
@@ -122,7 +131,17 @@ type BodyInspectionMatch struct {
 	Revision int    `json:"revision" schema:"min=1"`
 	Outcome  string `json:"outcome" schema:"enum=match|no_match|indeterminate"`
 	Reason   string `json:"reason,omitempty" schema:"enum=over_budget|body_incomplete|encoding_unsupported|invalid_utf8|part_invalid_utf8|malformed_multipart|malformed_json|duplicate_json_key|json_too_deep|json_too_wide|malformed_form|inspection_resources_exhausted|not_inspected"`
-	Applied  string `json:"applied" schema:"enum=denied|would_deny|passed|indeterminate_denied|indeterminate_passed|exempted|would_exempt|not_exempted"`
+	Applied  string `json:"applied" schema:"enum=denied|would_deny|passed|indeterminate_denied|indeterminate_passed|exempted|would_exempt|not_exempted|not_decided"`
+	// Streamed: the outcome was reached on the body as it arrived, beyond
+	// the inspected prefix. A request denied this way had begun to be
+	// forwarded; the part that decided it was not.
+	Streamed bool `json:"streamed,omitempty"`
+}
+
+// KnownBodyMatcher reports whether this build implements a body matcher
+// version.
+func KnownBodyMatcher(version string) bool {
+	return version == BodyMatcherVersion || version == BodyMatcherVersionV2
 }
 
 // StreamSegment is one immutable, sealed byte range of one part of a live

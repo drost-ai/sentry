@@ -176,7 +176,11 @@ func compileBody(tx *store.Tx, cfg contract.TargetConfig, b *contract.BodyClause
 	if b.MaxInspectBytes > insp.MaxInspectBytes {
 		return nil, contract.Errorf(contract.ErrPolicyInvalid, "max_inspect_bytes %d exceeds the target's body_inspection.max_inspect_bytes %d", b.MaxInspectBytes, insp.MaxInspectBytes)
 	}
-	out := &contract.CompiledBody{Representation: b.Representation, Matcher: contract.BodyMatcherVersion, Mode: contract.InspectModePreForward,
+	matcher := contract.BodyMatcherVersion
+	if len(b.Multipart)+len(b.JSON)+len(b.Form) > 0 {
+		matcher = contract.BodyMatcherVersionV2 // a gateway from before field conditions must refuse the clause
+	}
+	out := &contract.CompiledBody{Representation: b.Representation, Matcher: matcher, Mode: contract.InspectModePreForward,
 		Pattern: b.Pattern, PatternCaseInsensitive: b.PatternCaseInsensitive,
 		Multipart:       append([]contract.MultipartCondition(nil), b.Multipart...),
 		JSON:            append([]contract.JSONCondition(nil), b.JSON...),

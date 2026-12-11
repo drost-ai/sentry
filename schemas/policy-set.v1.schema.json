@@ -26,7 +26,8 @@
         },
         "matcher": {
           "enum": [
-            "drost.sentry.body-matcher.v1"
+            "drost.sentry.body-matcher.v1",
+            "drost.sentry.body-matcher.v2"
           ],
           "type": "string"
         },

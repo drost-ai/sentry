@@ -43,8 +43,9 @@ import (
 	"github.com/drost-ai/sentry/internal/contract"
 )
 
-// Version is the matcher this package implements.
-const Version = contract.BodyMatcherVersion
+// Version is the matcher this package implements. It implements
+// contract.BodyMatcherVersion with it.
+const Version = contract.BodyMatcherVersionV2
 
 // Matcher is one compiled body clause, ready to evaluate.
 type Matcher struct {
