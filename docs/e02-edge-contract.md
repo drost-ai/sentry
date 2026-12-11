@@ -311,7 +311,9 @@ fails visibly; nothing installs a partial predicate.
   across network reads or segments matches. The semantics are versioned as
   matcher `drost.sentry.body-matcher.v1` (package `bodymatch`), carried in
   every compiled body clause and inspection record; a gateway rejects a
-  matcher version it does not implement.
+  matcher version it does not implement. A clause with conditions on named
+  fields is compiled for `drost.sentry.body-matcher.v2`
+  ([actions](actions.md#matcher-versions)).
 - `max_inspect_bytes`: at most the target's limit (default 64 KiB, ceiling
   1 MiB) and the grant's `max_body_inspect_bytes`.
 - Outcomes: `match`, `no_match`, `indeterminate` with a reason:
@@ -335,7 +337,14 @@ fails visibly; nothing installs a partial predicate.
   regardless of inspection limits. On `match` (or indeterminate with `deny`)
   Sentry answers with its own response; nothing reaches upstream. Otherwise
   the buffered prefix and the remainder are forwarded.
-- `streaming` / late termination: **unavailable** in E02.
+- `streaming` / late termination: **unavailable** in E02 as a mode. Since
+  E02, one case is decided beyond the inspected prefix, still recorded under
+  `pre_forward`: a clause of conditions on the parts of a multipart body
+  that the prefix leaves undecided is decided as the gateway forwards the
+  body, and its result is marked `streamed`
+  ([gateway capture](gateway-capture.md#deciding-a-longer-upload-as-it-arrives)).
+  For such a request "nothing reaches upstream" holds for the part that
+  decides, not for the parts before it.
 
 Each body request reserves its bound (plus one 32 KiB read) from the
 gateway-wide inspection memory before reading; a request that does not fit

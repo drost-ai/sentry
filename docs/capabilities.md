@@ -58,7 +58,8 @@ instead of being accepted and ignored.
 | Actions | `actions.source_predicate` | implemented | EC-04 ([actions](actions.md#source-controls-e02)) |
 | Actions | `actions.body_content_patch` | implemented | EC-08/EC-09: pre-forward body clauses ([actions](actions.md#body-controls-e02)) |
 | Actions | `actions.multi_gateway_rollout` | implemented | EC-11: per-executor rollout under gateway membership ([gateway policies](gateway-policies.md#multi-gateway-rollout-e02)) |
-| Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02 |
+| Actions | `actions.body_streaming_termination`, `actions.body_content_decoding` | unavailable | Not in E02. General streaming inspection is absent: a literal or a pattern is searched for in the inspected prefix only |
+| Actions | `actions.body_part_stream_decision` | implemented | A clause of conditions on the parts of a multipart body is decided on a body longer than the inspected prefix as the gateway forwards it ([gateway capture](gateway-capture.md#deciding-a-longer-upload-as-it-arrives)). Exercised by the repository's gateway tests; not part of the E02 acceptance set |
 | Deployment | `deployment.emergency_restoration` | implemented | EC-11: operator-authorized restoration path with coverage-loss records; generation-bound activations retired at the path executor, coverage restored only by its closure receipt, `drostctl local restoration` (EC-14); start, end and reissue repeatable after a lost response or token file (EL2-02) (reference path executor: local load balancer fixture) |
 | Deployment | `deployment.edge_profiles` | implemented | EC-12: drostctl edge profiles ([edge deployment](edge-deployment.md)) |
 
