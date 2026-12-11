@@ -418,7 +418,13 @@ and a patch that names only one is walked around by sending the other.
   default), `filename` or `content_type`. A part is judged by its own bytes:
   a binary file in another part does not make a text part undecidable, as it
   does for `body.pattern`. A part whose value is not UTF-8 does not conform
-  to a `not_regex`. At most 64 parts are read.
+  to a `not_regex`. At most 64 parts are read. The body is read as every
+  framework would read it or not at all: frameworks disagree on what
+  delimits a part (one takes a boundary after a bare LF for a delimiter,
+  another for content), so a field can be shown to the application and
+  hidden from a reader that follows one of them. A body in which the
+  boundary occurs anywhere but in an unmistakable delimiter is
+  `malformed_multipart`.
 - `json`: `{"path", "op", "value"}`. A path is dot-separated, at most 8
   segments; a literal dot in a key is `\.`. A path through a list reaches
   every element. String values are compared decoded; a number or boolean is
@@ -438,7 +444,7 @@ The clause is indeterminate, with the reason in the record, and
 | Reason | When |
 |---|---|
 | `over_budget` | the body is longer than `max_inspect_bytes` and nothing in the inspected part matched: the field may occur again further on. Also a multipart body of more than 64 parts |
-| `malformed_multipart` | no boundary, a part with two `Content-Disposition` headers, an encoded or repeated parameter, a part charset other than UTF-8, a `Content-Transfer-Encoding` |
+| `malformed_multipart` | no boundary; the boundary occurring anywhere it is not a delimiter beyond doubt (after a bare LF or CR, in the middle of a line, first in a part's content, followed by anything but CRLF or the closing dashes); a header line that does not end in CRLF; anything but white space after the closing delimiter; a body that ends before it; a part with two `Content-Disposition` headers, an encoded or repeated parameter, a part charset other than UTF-8, a `Content-Transfer-Encoding` |
 | `malformed_json` | not valid JSON, a byte-order mark, anything after the value |
 | `duplicate_json_key` | an object gives a key twice, anywhere in the body: parsers disagree on which wins |
 | `json_too_deep`, `json_too_wide` | more than 32 levels; a path that reaches more than 64 values |

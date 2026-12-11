@@ -5,8 +5,6 @@ import (
 	"encoding/json"
 	"io"
 	"mime"
-	"mime/multipart"
-	"net/textproto"
 	"net/url"
 	"regexp"
 	"regexp/syntax"
@@ -157,13 +155,6 @@ func compileJSONConds(conds []contract.JSONCondition) ([]jsonCond, int, error) {
 		})
 	}
 	return out, totalInsts, nil
-}
-
-type parsedPart struct {
-	name        string
-	filename    string
-	contentType string
-	value       []byte
 }
 
 func mediaTypeOf(raw string) (string, map[string]string, error) {
@@ -406,154 +397,17 @@ func isIdentityTransferEncoding(te string) bool {
 	}
 }
 
-func parseFormDataDisposition(hdr textproto.MIMEHeader) (name string, filename string, ok bool) {
-	cds := hdr[textproto.CanonicalMIMEHeaderKey("Content-Disposition")]
-	if len(cds) != 1 {
-		return "", "", false
-	}
-	rawCD := strings.TrimSpace(cds[0])
-	if rawCD == "" || strings.Contains(strings.ToLower(rawCD), "name*=") || strings.Contains(strings.ToLower(rawCD), "filename*=") {
-		return "", "", false
-	}
-	disp, params, err := mime.ParseMediaType(rawCD)
-	if err != nil || strings.ToLower(disp) != "form-data" || params == nil {
-		return "", "", false
-	}
-	name = params["name"]
-	if name == "" {
-		return "", "", false
-	}
-	return name, params["filename"], true
-}
-
+// evalMultipart decides the multipart conditions over the inspected bytes w
+// of a body (complete: w is the whole of it). See multipart_scan.go for how
+// the body is read.
 func (m *Matcher) evalMultipart(b *Body, w []byte, complete bool) (bool, string) {
-	rawCT, multiCT := b.effectiveContentType()
-	if multiCT {
-		return false, contract.InspectMalformedMultipart
+	boundary, ok, reason := multipartBoundary(b, w)
+	if !ok {
+		return false, reason
 	}
-	mt, params, err := mediaTypeOf(rawCT)
-	if strings.TrimSpace(rawCT) != "" && err != nil {
-		return false, contract.InspectMalformedMultipart
-	}
-	isMultipart := strings.HasPrefix(mt, "multipart/")
-	if !isMultipart {
-		if mt == "" && bytes.HasPrefix(bytes.TrimSpace(w), []byte("--")) {
-			return false, contract.InspectMalformedMultipart
-		}
-		return false, ""
-	}
-	if params == nil || strings.TrimSpace(params["boundary"]) == "" {
-		return false, contract.InspectMalformedMultipart
-	}
-	for k, v := range params {
-		switch strings.ToLower(k) {
-		case "boundary":
-		case "charset":
-			if !isUTF8Charset(v) {
-				return false, contract.InspectMalformedMultipart
-			}
-		default:
-			return false, contract.InspectMalformedMultipart
-		}
-	}
-	boundary := params["boundary"]
-	mr := multipart.NewReader(bytes.NewReader(w), boundary)
-	var parts []parsedPart
-	streamComplete := false
-	truncReason := incompleteReason(b, int64(len(b.Prefix)) > m.max)
-
-	for {
-		part, nextErr := mr.NextRawPart()
-		if nextErr == io.EOF {
-			streamComplete = complete
-			break
-		}
-		if nextErr != nil {
-			if !complete {
-				streamComplete = false
-				break
-			}
-			return false, contract.InspectMalformedMultipart
-		}
-		if len(parts) >= maxMultipartParts {
-			_ = part.Close()
-			return false, contract.InspectOverBudget
-		}
-		formName, fileName, dispOK := parseFormDataDisposition(part.Header)
-		if !dispOK {
-			_ = part.Close()
-			return false, contract.InspectMalformedMultipart
-		}
-		cts := part.Header[textproto.CanonicalMIMEHeaderKey("Content-Type")]
-		if len(cts) > 1 {
-			_ = part.Close()
-			return false, contract.InspectMalformedMultipart
-		}
-		partCT := ""
-		if len(cts) == 1 && strings.TrimSpace(cts[0]) != "" {
-			partCT = cts[0]
-			_, partParams, ctErr := mediaTypeOf(partCT)
-			if ctErr != nil || (partParams != nil && !isUTF8Charset(partParams["charset"])) {
-				_ = part.Close()
-				return false, contract.InspectMalformedMultipart
-			}
-		}
-		ctes := part.Header[textproto.CanonicalMIMEHeaderKey("Content-Transfer-Encoding")]
-		if len(ctes) > 1 || (len(ctes) == 1 && !isIdentityTransferEncoding(ctes[0])) {
-			_ = part.Close()
-			return false, contract.InspectMalformedMultipart
-		}
-		val, readErr := io.ReadAll(io.LimitReader(part, int64(len(w))+1))
-		_ = part.Close()
-		if readErr != nil {
-			if !complete {
-				streamComplete = false
-				break
-			}
-			return false, contract.InspectMalformedMultipart
-		}
-		if formName == "_charset_" && !isUTF8Charset(string(val)) {
-			return false, contract.InspectMalformedMultipart
-		}
-		parts = append(parts, parsedPart{
-			name:        formName,
-			filename:    fileName,
-			contentType: partCT,
-			value:       val,
-		})
-	}
-
-	firstIndet := ""
-	for i := range m.multipart {
-		c := &m.multipart[i]
-		var values [][]byte
-		for _, p := range parts {
-			if p.name != c.name {
-				continue
-			}
-			switch c.field {
-			case "filename":
-				values = append(values, []byte(p.filename))
-			case "content_type":
-				values = append(values, []byte(p.contentType))
-			default:
-				values = append(values, p.value)
-			}
-		}
-		out, reason := c.evalPartBytes(values, streamComplete, truncReason)
-		switch out {
-		case condNoMatch:
-			return false, ""
-		case condIndeterminate:
-			if firstIndet == "" {
-				firstIndet = reason
-			}
-		}
-	}
-	if firstIndet != "" {
-		return false, firstIndet
-	}
-	return true, ""
+	st := m.newStream(boundary, len(w))
+	st.sc.write(w, complete)
+	return st.verdict(complete, incompleteReason(b, int64(len(b.Prefix)) > m.max))
 }
 
 type jsonKind int
