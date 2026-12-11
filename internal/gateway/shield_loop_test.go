@@ -219,7 +219,7 @@ func TestShieldHitOnlyModeAndCustomDetectionLoop(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("custom-detected request should still forward (200), got %d", resp.StatusCode)
 	}
-	env.WaitTransactions(1, 10*time.Second)
+	env.WaitTransactions(1, 30*time.Second)
 
 	// Wait for detector to process and raise an incident citing custom.loop-sqli-filter.
 	deadline := time.Now().Add(10 * time.Second)

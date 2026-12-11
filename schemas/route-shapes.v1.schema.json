@@ -7,6 +7,18 @@
           "minimum": 0,
           "type": "integer"
         },
+        "answered_2xx": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "answered_4xx": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "answered_5xx": {
+          "minimum": 0,
+          "type": "integer"
+        },
         "empty": {
           "minimum": 0,
           "type": "integer"

@@ -10,8 +10,8 @@ Drost Sentry supports two runtime operating postures on the same gateway and pla
 [Drost Loop](https://github.com/drost-ai/loop) turns verified exploit proofs into route- and parameter-specific detections and bypass-hardened virtual patches executed by Drost Sentry:
 
 1. **Sanitized In-Memory Route Shapes (`GET /v1/targets/{target}/route-shapes`):**
-   - In `hit_only` mode, gateways maintain a bounded in-memory rolling summary of observed HTTP methods, canonical paths, status-class counts, and query-parameter names—never retaining parameter values, headers, cookies, or request/response bodies.
-   - Synthesis agents query this endpoint ([API reference](api-reference.md)) to understand legitimate route structure and avoid false positives without requiring full traffic recording.
+   - In `hit_only` mode, gateways maintain a bounded in-memory rolling summary of observed HTTP methods, canonical paths, status-class counts, query-parameter names, and for each query parameter and body field its lengths, its kinds of character and how the requests that carried it were answered. No parameter value, header, cookie or body is retained ([gateway capture](gateway-capture.md#route-shapes-hit_only)).
+   - Synthesis agents query this endpoint ([API reference](api-reference.md)) to see what the target's routes and fields look like without full traffic recording. The shapes are the traffic the gateway saw, attacks included: name the addresses of authorised testers in the gateway's `shape_exclude_sources` so that a red team's requests are not taken for the users'.
 2. **Dynamic Custom Detection Rules (`POST /v1/detection-rules`, `GET /v1/detection-rules`, `POST /v1/detection-rules/{id}/revoke`):**
    - Authorized defender/synthesizer principals register finding-linked `RequestPredicate` detection rules (`external_finding_id`, `rule_name`, `severity`, `detection_class`).
    - Compiled detection predicates are distributed to gateways alongside active `PolicySet` revisions ([gateway policies](gateway-policies.md)). When a request matches a custom detection rule in `hit_only` mode, the gateway captures that exchange and the platform raises or updates an incident carrying signal `custom.<rule_name>`.
@@ -28,7 +28,7 @@ sentry-match \
 
    - Each line of the requests file is one sample request: `method`, `path`, `raw_query` (or a `query` map, which is form-encoded), `headers`, `content_type`, and the body as text (`body`) or as exact bytes (`body_base64`, which wins when both are given). Give a binary upload as `body_base64`: a JSON string cannot hold its bytes, and a `body.pattern` that matches the text rendering is indeterminate (`invalid_utf8`) over the real upload. A sample with an unknown field is refused.
    - Each result gives the matcher's `outcome` (`match`, `no_match`, `indeterminate`), what the gateway does with it (`matched`), and `reasons` when a clause could not be decided (`path:...`, `query:...`, `body:invalid_utf8`, `body:over_budget`). `body_passed` marks a request that an indeterminate body let through under `on_indeterminate: pass`.
-   - The report carries `conditions` (the clause count a grant's `max_predicate_conditions` bounds) and `features`. `sentry-match -features` prints the features alone, so a caller can refuse an older build that would ignore `body_base64`.
+   - The report carries `conditions` (the clause count a grant's `max_predicate_conditions` bounds) and `features`. `sentry-match -features` prints the features alone (`body_base64`, `body_form`, `body_json`, `body_multipart`, `conditions`, `field_length`, `field_negation`, `indeterminate_reason`, `query_map_encoding`), so a caller can refuse an older build that would ignore a clause it relies on.
 
 4. **Mechanical Rollout Gates (`Preview` -> `Simulate` -> `Enforce`):**
    - Even after `sentry-match` passes offline, Sentry Platform enforces standing-grant authority, protected-route carve-outs, `POST /v1/actions/preview`, bounded lease durations, and instant revocation ([actions](actions.md), [identity and grants](identity-and-grants.md)).
@@ -50,6 +50,6 @@ A `hit_only` gateway records a request only when a policy or a detector matched 
 - `on_insufficient_baseline: allow` in the grant, and
 - room in the target's `limits.max_unknown_impact_controls`, which bounds how many such controls are in force at once. Set it to at least the number of virtual patches you expect to keep installed.
 
-What still stands between a deny and legitimate traffic in this mode is the target's protected scope, the operator's labelled `benign` samples, and whatever the client checked before asking. Label samples of legitimate requests for the routes you expect to be patched.
+What still stands between a deny and legitimate traffic in this mode is the target's protected scope, the operator's labelled `benign` samples, and whatever the client checked before asking. Label samples of legitimate requests for the routes you expect to be patched, at the sizes users really send: a body clause that fails closed denies every body longer than the inspection limit ([actions](actions.md#field-conditions-and-structured-body-clauses)).
 
 See [local deployment](local-deployment.md), [edge deployment](edge-deployment.md), and [customer installation](customer-installation.md) for deployment topologies and [emergency restoration](e04-edge-and-restoration.md) for out-of-band bypass controls.

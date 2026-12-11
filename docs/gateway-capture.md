@@ -292,7 +292,16 @@ anything**:
   (default 32 MiB; at least 1 MiB + 32 KiB). A request whose reservation
   does not fit is not read (`resources_exhausted`): its body clauses are
   indeterminate, so it is denied unless the policy passes indeterminate
-  input. It is never forwarded uninspected as if it had not matched.
+  input. It is never forwarded uninspected as if it had not matched. While
+  this lasts a fail-closed body policy denies legitimate requests to its
+  route as well, so it is not silent: the gateway logs `body inspections are
+  refused` (at most once in ten seconds, with the count, the bytes held and
+  the limit), and each request denied this way is recorded with the reason
+  `inspection_resources_exhausted`. A reservation is the inspection bound
+  plus 32 KiB, or the declared length of a body shorter than the bound, and
+  is held until the request has been answered: size
+  `limits.inspect_memory_bytes` for the number of inspected requests that
+  may be in flight at once.
 - The policies then decide on the inspected prefix with the matcher
   `drost.sentry.body-matcher.v1`. A denial is Sentry's response; nothing
   reached the upstream, and the remaining body is drained within the deny
@@ -310,6 +319,55 @@ anything**:
 - Policies are evaluated locally from the installed set; no model or agent
   is consulted in the request path. Streaming / late-termination inspection
   and content decoding are not implemented.
+- A body clause may hold named fields of the body to conditions instead of
+  searching its bytes: parts of a `multipart/form-data` body, fields of a
+  JSON body, fields of a form-encoded body
+  ([actions](actions.md#field-conditions-and-structured-body-clauses)). The
+  body is parsed within the same inspected prefix and the same memory; what
+  frameworks would read differently is indeterminate, with its reason in the
+  record (`malformed_multipart`, `malformed_json`, `duplicate_json_key`,
+  `json_too_deep`, `json_too_wide`, `malformed_form`).
+
+## Route shapes (`hit_only`)
+
+A `hit_only` gateway records nothing of a request no policy or detector
+matched. So that a client can still learn what the target's routes look
+like, it keeps in memory the shape of its most recent such requests and
+reports a summary of the latest 2,048 to the platform every two seconds while
+traffic arrives (`GET /v1/targets/{target}/route-shapes`):
+
+- for each method and canonical path: how many requests the window held, how
+  many were answered 2xx, 4xx and 5xx, the names of the query parameters, the
+  content types, and when the route was last seen;
+- for each query parameter and each field of a multipart, JSON or form body
+  (`field_shapes`, at most 64 a route): how many values were seen, the
+  shortest and longest in bytes, how many were of each kind (empty,
+  alphanumeric, an identifier, path-like, UUID-like, numeric, with a space,
+  with a quote or metacharacter, not UTF-8), and how the requests that
+  carried it were answered (`answered_2xx`, `answered_4xx`, `answered_5xx`).
+
+No value, substring or digest of a value is kept or sent.
+
+**Shapes are what the gateway saw, not what the application's users send.**
+An attack no control matched is in them like any other request. Two things
+help tell the two apart:
+
+- The answered counts. A field of which 400 values were seen, 380 of them
+  identifiers, and whose 2xx answers number 380, reads differently from the
+  same field without them.
+- `shape_exclude_sources` in the gateway configuration: up to 64 IPv4
+  addresses or prefixes (none broader than a source clause may be) whose
+  requests are served as any other and left out of the shapes. Name the
+  addresses of authorised testers here. It applies where the gateway knows
+  the client's address: a direct listener, or an `l7_trusted` one.
+
+The platform keeps shapes in memory only. A report is a window, and a gateway
+that has just restarted reports a nearly empty one, so for each route the
+platform keeps the fullest window reported (the one that held most requests)
+until a fuller one arrives or the route has not been seen for 24 hours; at
+most 128 routes a target, those seen longest ago left out first. A count is
+therefore the content of one recent window, never a running total. A platform
+restart forgets all shapes until the gateway reports again.
 
 Measured on the development Mac (all components in one test process): the
 worst patterns the cost bound admits took 42–53 ms over 64 KiB and 52 ms

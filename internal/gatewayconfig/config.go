@@ -42,28 +42,48 @@ const (
 	ConfigFormatV2 = "drost.sentry.gateway-config.v2"
 )
 
+// ValidateShapeExcludeSources checks shape_exclude_sources: at most 64 IPv4
+// addresses or prefixes, none broader than a source clause may be.
+func (c *Config) ValidateShapeExcludeSources() error {
+	if len(c.ShapeExcludeSources) > 64 {
+		return errors.New("shape_exclude_sources: at most 64 sources")
+	}
+	for _, source := range c.ShapeExcludeSources {
+		if _, err := contract.ParseSourcePrefix(source); err != nil {
+			return fmt.Errorf("shape_exclude_sources: %w", err)
+		}
+	}
+	return nil
+}
+
 // Config is the gateway configuration. Relative paths resolve against the
 // configuration file's directory.
 type Config struct {
-	Format               string     `json:"format"`
-	Installation         string     `json:"installation"`
-	Target               string     `json:"target"`
-	Producer             string     `json:"producer"`
-	Listen               string     `json:"listen"`
-	Upstream             string     `json:"upstream"`
-	PlatformURL          string     `json:"platform_url"`
-	StateDir             string     `json:"state_dir"`
-	SpoolKeyFile         string     `json:"spool_key_file"`
-	ProducerTokenFile    string     `json:"producer_token_file"`
-	ExecutorTokenFile    string     `json:"executor_token_file,omitempty"`
-	ProbeKeyFile         string     `json:"probe_key_file,omitempty"`
-	CaptureFailurePolicy string     `json:"capture_failure_policy"`
-	CaptureMode          string     `json:"capture_mode,omitempty"`
-	TLS                  *TLSConfig `json:"tls,omitempty"`
-	TrustedProxies       []string   `json:"trusted_proxies,omitempty"`
-	AllowNonLoopback     bool       `json:"allow_non_loopback_listen,omitempty"`
-	AllowNonLoopbackUp   bool       `json:"allow_non_loopback_upstream,omitempty"`
-	Limits               Limits     `json:"limits"`
+	Format               string `json:"format"`
+	Installation         string `json:"installation"`
+	Target               string `json:"target"`
+	Producer             string `json:"producer"`
+	Listen               string `json:"listen"`
+	Upstream             string `json:"upstream"`
+	PlatformURL          string `json:"platform_url"`
+	StateDir             string `json:"state_dir"`
+	SpoolKeyFile         string `json:"spool_key_file"`
+	ProducerTokenFile    string `json:"producer_token_file"`
+	ExecutorTokenFile    string `json:"executor_token_file,omitempty"`
+	ProbeKeyFile         string `json:"probe_key_file,omitempty"`
+	CaptureFailurePolicy string `json:"capture_failure_policy"`
+	CaptureMode          string `json:"capture_mode,omitempty"`
+	// ShapeExcludeSources are client addresses or prefixes whose requests are
+	// left out of the route shapes a hit_only gateway reports: the addresses
+	// of authorised testers, whose traffic is not what the application's
+	// users send. It applies where the gateway knows the client's address
+	// (a direct listener, or an l7_trusted one).
+	ShapeExcludeSources []string   `json:"shape_exclude_sources,omitempty"`
+	TLS                 *TLSConfig `json:"tls,omitempty"`
+	TrustedProxies      []string   `json:"trusted_proxies,omitempty"`
+	AllowNonLoopback    bool       `json:"allow_non_loopback_listen,omitempty"`
+	AllowNonLoopbackUp  bool       `json:"allow_non_loopback_upstream,omitempty"`
+	Limits              Limits     `json:"limits"`
 	// v2 only.
 	Listeners []ListenerConfig `json:"listeners,omitempty"`
 	Trust     *TrustConfig     `json:"trust,omitempty"`
@@ -313,6 +333,9 @@ func (c *Config) Validate() error {
 		}
 	default:
 		return errors.New("capture_mode must be full or hit_only")
+	}
+	if err := c.ValidateShapeExcludeSources(); err != nil {
+		return err
 	}
 	if err := c.ValidateObservation(); err != nil {
 		return err

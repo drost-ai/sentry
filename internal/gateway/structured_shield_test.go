@@ -68,11 +68,11 @@ func TestStructuredMultipartJSONAllowlistsAndFieldShapesLive(t *testing.T) {
 	const boundary = "----LiveTestBoundary55"
 	mpCT := "multipart/form-data; boundary=" + boundary
 	pngMagic := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff}
-	makeMultipart := func(caption string) []byte {
+	makeMultipart := func(title string) []byte {
 		var b bytes.Buffer
 		b.WriteString("--" + boundary + "\r\nContent-Disposition: form-data; name=\"photo\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
 		b.Write(pngMagic)
-		b.WriteString("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n" + caption + "\r\n--" + boundary + "--\r\n")
+		b.WriteString("\r\n--" + boundary + "\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n" + title + "\r\n--" + boundary + "--\r\n")
 		return b.Bytes()
 	}
 
@@ -98,11 +98,11 @@ func TestStructuredMultipartJSONAllowlistsAndFieldShapesLive(t *testing.T) {
 	if r := doReq("GET", "/api/items?sort=created_at", "", nil); r.StatusCode != 200 {
 		t.Fatalf("GET /api/items: %d", r.StatusCode)
 	}
-	if r := doReq("POST", "/api/studio/photos", mpCT, makeMultipart("O'Connor beach sunset")); r.StatusCode != 200 {
-		t.Fatalf("POST /api/studio/photos: %d", r.StatusCode)
+	if r := doReq("POST", "/api/uploads", mpCT, makeMultipart("O'Connor beach sunset")); r.StatusCode != 200 {
+		t.Fatalf("POST /api/uploads: %d", r.StatusCode)
 	}
-	if r := doReq("POST", "/api/photos/confirm", "application/json", []byte(`{"storage_key":"uploads/pic_01.png"}`)); r.StatusCode != 200 {
-		t.Fatalf("POST /api/photos/confirm: %d", r.StatusCode)
+	if r := doReq("POST", "/api/documents/confirm", "application/json", []byte(`{"document_key":"uploads/pic_01.png"}`)); r.StatusCode != 200 {
+		t.Fatalf("POST /api/documents/confirm: %d", r.StatusCode)
 	}
 
 	// Create defender grant so defender can inspect route shapes and install structured shields.
@@ -149,20 +149,20 @@ func TestStructuredMultipartJSONAllowlistsAndFieldShapesLive(t *testing.T) {
 	if s := shapeMap["/api/items:query:sort"]; s.Seen != 1 || s.Identifier != 1 {
 		t.Fatalf("expected query:sort identifier=1, got %+v", s)
 	}
-	if s := shapeMap["/api/studio/photos:multipart:photo"]; s.Seen != 1 || s.NonUTF8 != 1 {
+	if s := shapeMap["/api/uploads:multipart:photo"]; s.Seen != 1 || s.NonUTF8 != 1 {
 		t.Fatalf("expected multipart:photo non_utf8=1, got %+v", s)
 	}
-	if s := shapeMap["/api/studio/photos:multipart:caption"]; s.Seen != 1 || s.HasSpace != 1 || s.HasQuotesMeta != 1 {
-		t.Fatalf("expected multipart:caption has_space=1 has_quotes_meta=1, got %+v", s)
+	if s := shapeMap["/api/uploads:multipart:title"]; s.Seen != 1 || s.HasSpace != 1 || s.HasQuotesMeta != 1 {
+		t.Fatalf("expected multipart:title has_space=1 has_quotes_meta=1, got %+v", s)
 	}
-	if s := shapeMap["/api/photos/confirm:json:storage_key"]; s.Seen != 1 || s.PathLike != 1 {
-		t.Fatalf("expected json:storage_key path_like=1, got %+v", s)
+	if s := shapeMap["/api/documents/confirm:json:document_key"]; s.Seen != 1 || s.PathLike != 1 {
+		t.Fatalf("expected json:document_key path_like=1, got %+v", s)
 	}
 
 	// 2. Install 3 structured shields:
 	//    (a) query not_regex on /api/items?sort
-	//    (b) body.multipart on /api/studio/photos caption (with on_indeterminate: deny!)
-	//    (c) body.json not_regex on /api/photos/confirm storage_key (with on_indeterminate: deny!)
+	//    (b) body.multipart on /api/uploads title (with on_indeterminate: deny!)
+	//    (c) body.json not_regex on /api/documents/confirm document_key (with on_indeterminate: deny!)
 	sum := sha256.Sum256([]byte("proof"))
 	digest := hex.EncodeToString(sum[:])
 
@@ -204,27 +204,27 @@ func TestStructuredMultipartJSONAllowlistsAndFieldShapesLive(t *testing.T) {
 		Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: "/api/items"}},
 		Query:   []contract.FieldCondition{{Name: "sort", Op: "not_regex", Value: `[a-z_]{1,16}`}},
 	})
-	install("multipart-caption", &contract.RequestPredicate{
+	install("multipart-title", &contract.RequestPredicate{
 		Methods: []string{"POST"},
-		Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: "/api/studio/photos"}},
+		Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: "/api/uploads"}},
 		Body: &contract.BodyClause{
 			Representation:  contract.RepresentationPayloadBytes,
 			MaxInspectBytes: 64 << 10,
 			OnIndeterminate: contract.BodyIndeterminateDeny,
 			Multipart: []contract.MultipartCondition{
-				{Name: "caption", Op: "regex", Value: `(?i)\b(insert\s+into|union\s+select|update\s+studio_)\b`},
+				{Name: "title", Op: "regex", Value: `(?i)\b(insert\s+into|union\s+select|update\s+app_)\b`},
 			},
 		},
 	})
 	install("json-storage-key", &contract.RequestPredicate{
 		Methods: []string{"POST"},
-		Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: "/api/photos/confirm"}},
+		Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: "/api/documents/confirm"}},
 		Body: &contract.BodyClause{
 			Representation:  contract.RepresentationPayloadBytes,
 			MaxInspectBytes: 64 << 10,
 			OnIndeterminate: contract.BodyIndeterminateDeny,
 			JSON: []contract.JSONCondition{
-				{Path: "storage_key", Op: "not_regex", Value: `uploads/[A-Za-z0-9._-]{1,64}`},
+				{Path: "document_key", Op: "not_regex", Value: `uploads/[A-Za-z0-9._-]{1,64}`},
 			},
 		},
 	})
@@ -241,21 +241,21 @@ func TestStructuredMultipartJSONAllowlistsAndFieldShapesLive(t *testing.T) {
 	}
 
 	// Verify binary PNG multipart upload: benign passes 200 even under on_indeterminate=deny, exploit denied 403!
-	if r := doReq("POST", "/api/studio/photos", mpCT, makeMultipart("O'Connor beach sunset")); r.StatusCode != 200 {
+	if r := doReq("POST", "/api/uploads", mpCT, makeMultipart("O'Connor beach sunset")); r.StatusCode != 200 {
 		t.Fatalf("benign binary PNG multipart upload must pass 200: %d", r.StatusCode)
 	}
-	if r := doReq("POST", "/api/studio/photos", mpCT, makeMultipart("x'); INSERT INTO studio_sessions VALUES ('1')--")); r.StatusCode != 403 || !strings.HasPrefix(r.Header.Get("Sentry-Decision"), "deny") {
+	if r := doReq("POST", "/api/uploads", mpCT, makeMultipart("x'); INSERT INTO app_sessions VALUES ('1')--")); r.StatusCode != 403 || !strings.HasPrefix(r.Header.Get("Sentry-Decision"), "deny") {
 		t.Fatalf("exploit binary PNG multipart upload must be 403 denied: status=%d decision=%q", r.StatusCode, r.Header.Get("Sentry-Decision"))
 	}
 
 	// Verify JSON allowlist + fail-closed duplicate-key ambiguity:
-	if r := doReq("POST", "/api/photos/confirm", "application/json", []byte(`{"storage_key":"uploads/pic_01.png"}`)); r.StatusCode != 200 {
-		t.Fatalf("benign storage_key must pass 200: %d", r.StatusCode)
+	if r := doReq("POST", "/api/documents/confirm", "application/json", []byte(`{"document_key":"uploads/pic_01.png"}`)); r.StatusCode != 200 {
+		t.Fatalf("benign document_key must pass 200: %d", r.StatusCode)
 	}
-	if r := doReq("POST", "/api/photos/confirm", "application/json", []byte(`{"storage_key":"uploads/../secret"}`)); r.StatusCode != 403 {
-		t.Fatalf("traversal storage_key must be 403 denied: %d", r.StatusCode)
+	if r := doReq("POST", "/api/documents/confirm", "application/json", []byte(`{"document_key":"uploads/../secret"}`)); r.StatusCode != 403 {
+		t.Fatalf("traversal document_key must be 403 denied: %d", r.StatusCode)
 	}
-	if r := doReq("POST", "/api/photos/confirm", "application/json", []byte(`{"storage_key":"uploads/pic_01.png","storage_key":"../secret"}`)); r.StatusCode != 403 {
+	if r := doReq("POST", "/api/documents/confirm", "application/json", []byte(`{"document_key":"uploads/pic_01.png","document_key":"../secret"}`)); r.StatusCode != 403 {
 		t.Fatalf("duplicate-key JSON smuggle must fail closed 403: %d", r.StatusCode)
 	}
 }

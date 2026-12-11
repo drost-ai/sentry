@@ -118,6 +118,14 @@ func AggregateRouteShapes(target string, shapes []capture.RequestShape) contract
 				a.fields[fk] = sum
 			}
 			sum.Seen++
+			switch {
+			case s.Status >= 200 && s.Status < 300:
+				sum.Answered2xx++
+			case s.Status >= 400 && s.Status < 500:
+				sum.Answered4xx++
+			case s.Status >= 500:
+				sum.Answered5xx++
+			}
 			if fs.Len < sum.MinLen {
 				sum.MinLen = fs.Len
 			}

@@ -14,15 +14,15 @@ func TestMultipartBinarySiblingAndAllowlists(t *testing.T) {
 	ct := "multipart/form-data; boundary=" + boundary
 	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0xff, 0xfe, 0x80}
 
-	makeUpload := func(caption []byte, extraFolder string) []byte {
+	makeUpload := func(title []byte, extraFolder string) []byte {
 		var b bytes.Buffer
 		b.WriteString("--" + boundary + "\r\n")
 		b.WriteString("Content-Disposition: form-data; name=\"photo\"; filename=\"pic.png\"\r\n")
 		b.WriteString("Content-Type: image/png\r\n\r\n")
 		b.Write(pngBytes)
 		b.WriteString("\r\n--" + boundary + "\r\n")
-		b.WriteString("Content-Disposition: form-data; name=\"caption\"\r\n\r\n")
-		b.Write(caption)
+		b.WriteString("Content-Disposition: form-data; name=\"title\"\r\n\r\n")
+		b.Write(title)
 		b.WriteString("\r\n--" + boundary + "\r\n")
 		b.WriteString("Content-Disposition: form-data; name=\"folder\"\r\n\r\navatars\r\n")
 		if extraFolder != "" {
@@ -33,28 +33,28 @@ func TestMultipartBinarySiblingAndAllowlists(t *testing.T) {
 		return b.Bytes()
 	}
 
-	// 1. Regex on caption + allowlist not_regex on folder, alongside binary PNG photo.
-	captionMatcher, err := bodymatch.New(&contract.CompiledBody{
+	// 1. Regex on title + allowlist not_regex on folder, alongside binary PNG photo.
+	titleMatcher, err := bodymatch.New(&contract.CompiledBody{
 		Representation:  contract.RepresentationPayloadBytes,
 		Matcher:         contract.BodyMatcherVersion,
 		Mode:            contract.InspectModePreForward,
 		MaxInspectBytes: 65536,
 		OnIndeterminate: contract.BodyIndeterminateDeny,
 		Multipart: []contract.MultipartCondition{
-			{Name: "caption", Op: "regex", Value: `\b(insert\s+into|union\s+select|update\s+studio_)\b`, CaseInsensitive: true},
+			{Name: "title", Op: "regex", Value: `\b(insert\s+into|union\s+select|update\s+app_)\b`, CaseInsensitive: true},
 		},
 	})
 	if err != nil {
-		t.Fatalf("compile captionMatcher: %v", err)
+		t.Fatalf("compile titleMatcher: %v", err)
 	}
 
 	benignBody := makeUpload([]byte("Trip to O'Connor's beach!"), "")
-	if res := captionMatcher.Match(&bodymatch.Body{Prefix: benignBody, Complete: true, ContentType: ct}); res.Outcome != contract.InspectNoMatch {
+	if res := titleMatcher.Match(&bodymatch.Body{Prefix: benignBody, Complete: true, ContentType: ct}); res.Outcome != contract.InspectNoMatch {
 		t.Fatalf("benign binary PNG upload should be determinate no_match, got %+v", res)
 	}
 
-	exploitBody := makeUpload([]byte("nice'); INSERT INTO studio_sessions VALUES ('x')--"), "")
-	if res := captionMatcher.Match(&bodymatch.Body{Prefix: exploitBody, Complete: true, ContentType: ct}); res.Outcome != contract.InspectMatch {
+	exploitBody := makeUpload([]byte("nice'); INSERT INTO app_sessions VALUES ('x')--"), "")
+	if res := titleMatcher.Match(&bodymatch.Body{Prefix: exploitBody, Complete: true, ContentType: ct}); res.Outcome != contract.InspectMatch {
 		t.Fatalf("exploit binary PNG upload should determinately match, got %+v", res)
 	}
 
@@ -90,7 +90,7 @@ func TestMultipartBinarySiblingAndAllowlists(t *testing.T) {
 	}
 
 	// 3. Malformed multipart framing on complete body returns indeterminate malformed_multipart.
-	if res := captionMatcher.Match(&bodymatch.Body{Prefix: []byte("--wrongboundary\r\njunk"), Complete: true, ContentType: ct}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectMalformedMultipart {
+	if res := titleMatcher.Match(&bodymatch.Body{Prefix: []byte("--wrongboundary\r\njunk"), Complete: true, ContentType: ct}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectMalformedMultipart {
 		t.Fatalf("expected indeterminate malformed_multipart, got %+v", res)
 	}
 }
@@ -103,7 +103,7 @@ func TestJSONStructuredAllowlistAndAmbiguity(t *testing.T) {
 		MaxInspectBytes: 65536,
 		OnIndeterminate: contract.BodyIndeterminateDeny,
 		JSON: []contract.JSONCondition{
-			{Path: "storage_key", Op: "not_regex", Value: `uploads/[A-Za-z0-9._-]{1,64}`},
+			{Path: "document_key", Op: "not_regex", Value: `uploads/[A-Za-z0-9._-]{1,64}`},
 		},
 	})
 	if err != nil {
@@ -111,26 +111,26 @@ func TestJSONStructuredAllowlistAndAmbiguity(t *testing.T) {
 	}
 
 	// Clean scalar passes.
-	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"storage_key":"uploads/photo_01.png"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectNoMatch {
-		t.Fatalf("clean storage_key should pass, got %+v", res)
+	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":"uploads/photo_01.png"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectNoMatch {
+		t.Fatalf("clean document_key should pass, got %+v", res)
 	}
 	// Path traversal fails allowlist -> Match.
-	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"storage_key":"uploads/../../etc/passwd"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectMatch {
-		t.Fatalf("traversal storage_key must match, got %+v", res)
+	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":"uploads/../../etc/passwd"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectMatch {
+		t.Fatalf("traversal document_key must match, got %+v", res)
 	}
 	// NoSQLi / type-confusion object or null at scalar path fails allowlist -> Match.
-	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"storage_key":{"$ne":""}}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectMatch {
+	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":{"$ne":""}}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectMatch {
 		t.Fatalf("object value at allowlisted path must match, got %+v", res)
 	}
-	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"storage_key":null}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectMatch {
+	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":null}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectMatch {
 		t.Fatalf("null value at allowlisted path must match, got %+v", res)
 	}
 	// Content-Type spoofing (text/plain carrying JSON) still inspects and matches!
-	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"storage_key":"../secret"}`), Complete: true, ContentType: "text/plain"}); res.Outcome != contract.InspectMatch {
+	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":"../secret"}`), Complete: true, ContentType: "text/plain"}); res.Outcome != contract.InspectMatch {
 		t.Fatalf("spoofed text/plain with JSON payload must match, got %+v", res)
 	}
 	// Duplicate JSON key smuggling returns indeterminate duplicate_json_key!
-	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"storage_key":"uploads/ok.png","storage_key":"../evil"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectDuplicateJSONKey {
+	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":"uploads/ok.png","document_key":"../evil"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectDuplicateJSONKey {
 		t.Fatalf("duplicate JSON keys must be indeterminate duplicate_json_key, got %+v", res)
 	}
 	// Unrelated large truncated multipart upload returns NoMatch on a JSON-only clause.
@@ -172,7 +172,7 @@ func TestMultipartParserDifferentialSmugglingFailsClosed(t *testing.T) {
 		MaxInspectBytes: 65536,
 		OnIndeterminate: contract.BodyIndeterminateDeny,
 		Multipart: []contract.MultipartCondition{
-			{Name: "caption", Op: "contains", Value: "DROP TABLE", CaseInsensitive: true},
+			{Name: "title", Op: "contains", Value: "DROP TABLE", CaseInsensitive: true},
 		},
 	})
 	if err != nil {
@@ -190,29 +190,29 @@ func TestMultipartParserDifferentialSmugglingFailsClosed(t *testing.T) {
 	// 1. Duplicate Content-Disposition headers in a single MIME part (Go [0] vs Python [-1]).
 	dupCD := []byte("--" + boundary + "\r\n" +
 		"Content-Disposition: form-data; name=\"benign\"\r\n" +
-		"Content-Disposition: form-data; name=\"caption\"\r\n\r\n" +
+		"Content-Disposition: form-data; name=\"title\"\r\n\r\n" +
 		"hello'; DROP TABLE users--\r\n--" + boundary + "--\r\n")
 	assertIndet("duplicate Content-Disposition headers", &bodymatch.Body{Prefix: dupCD, Complete: true, ContentType: ct})
 
 	// 2. Duplicate name parameters in a single Content-Disposition header.
 	dupParam := []byte("--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"benign\"; name=\"caption\"\r\n\r\n" +
+		"Content-Disposition: form-data; name=\"benign\"; name=\"title\"\r\n\r\n" +
 		"hello'; DROP TABLE users--\r\n--" + boundary + "--\r\n")
 	assertIndet("duplicate name parameter", &bodymatch.Body{Prefix: dupParam, Complete: true, ContentType: ct})
 
 	// 3. RFC 5987 name*= extended parameter smuggling.
 	nameStar := []byte("--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name*=UTF-8''caption\r\n\r\n" +
+		"Content-Disposition: form-data; name*=UTF-8''title\r\n\r\n" +
 		"hello'; DROP TABLE users--\r\n--" + boundary + "--\r\n")
 	assertIndet("RFC 5987 name*= parameter", &bodymatch.Body{Prefix: nameStar, Complete: true, ContentType: ct})
 
 	// 4. Outer Content-Type non-UTF-8 charset smuggling (e.g., utf-16le / ibm037 / latin1).
-	cleanBody := []byte("--" + boundary + "\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nhi\r\n--" + boundary + "--\r\n")
+	cleanBody := []byte("--" + boundary + "\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\nhi\r\n--" + boundary + "--\r\n")
 	assertIndet("outer non-UTF-8 charset", &bodymatch.Body{Prefix: cleanBody, Complete: true, ContentType: ct + "; charset=utf-16le"})
 
 	// 5. Inner part Content-Type non-UTF-8 charset smuggling.
 	innerCharset := []byte("--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"caption\"\r\n" +
+		"Content-Disposition: form-data; name=\"title\"\r\n" +
 		"Content-Type: text/plain; charset=ibm037\r\n\r\nhi\r\n--" + boundary + "--\r\n")
 	assertIndet("inner non-UTF-8 charset", &bodymatch.Body{Prefix: innerCharset, Complete: true, ContentType: ct})
 
@@ -220,12 +220,12 @@ func TestMultipartParserDifferentialSmugglingFailsClosed(t *testing.T) {
 	charsetPart := []byte("--" + boundary + "\r\n" +
 		"Content-Disposition: form-data; name=\"_charset_\"\r\n\r\nutf-16le\r\n" +
 		"--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"caption\"\r\n\r\nhi\r\n--" + boundary + "--\r\n")
+		"Content-Disposition: form-data; name=\"title\"\r\n\r\nhi\r\n--" + boundary + "--\r\n")
 	assertIndet("_charset_ non-UTF-8 part", &bodymatch.Body{Prefix: charsetPart, Complete: true, ContentType: ct})
 
 	// 7. Content-Transfer-Encoding: quoted-printable / base64 smuggling (verified via NextRawPart).
 	cteQP := []byte("--" + boundary + "\r\n" +
-		"Content-Disposition: form-data; name=\"caption\"\r\n" +
+		"Content-Disposition: form-data; name=\"title\"\r\n" +
 		"Content-Transfer-Encoding: quoted-printable\r\n\r\n=44=52=4F=50\r\n--" + boundary + "--\r\n")
 	assertIndet("Content-Transfer-Encoding quoted-printable", &bodymatch.Body{Prefix: cteQP, Complete: true, ContentType: ct})
 

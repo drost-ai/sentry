@@ -46,10 +46,10 @@ func match(t *testing.T, predicate string, samples []map[string]any, extra ...st
 
 // A multipart upload that carries a binary file beside a text field: the
 // bytes a gateway sees, which no JSON string can hold.
-func binaryMultipart(caption string) []byte {
+func binaryMultipart(title string) []byte {
 	var body bytes.Buffer
-	body.WriteString("--XBOUND\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\n")
-	body.WriteString(caption)
+	body.WriteString("--XBOUND\r\nContent-Disposition: form-data; name=\"title\"\r\n\r\n")
+	body.WriteString(title)
 	body.WriteString("\r\n--XBOUND\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.png\"\r\nContent-Type: image/png\r\n\r\n")
 	body.Write([]byte{0x89, 'P', 'N', 'G', 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xd8, 0xfe, 0x00, 0x80})
 	body.WriteString("\r\n--XBOUND--\r\n")

@@ -104,6 +104,7 @@ type Options struct {
 	IncidentProtectionSeconds int64
 	FailurePolicy             string
 	CaptureMode               string
+	ShapeExcludeSources       []string // gateway shape_exclude_sources
 	GatewayLimits             gateway.Limits
 	FailWrites                *atomic.Bool
 	PlatformTransport         http.RoundTripper
@@ -443,6 +444,7 @@ func (e *Env) StartGateway() {
 			SpoolKeyFile: "secrets/spool.key", ProducerTokenFile: "secrets/gw-1-producer.token",
 			ExecutorTokenFile: "secrets/gw-1-executor.token", ProbeKeyFile: "secrets/probe.key",
 			CaptureFailurePolicy: e.Opts.FailurePolicy, CaptureMode: e.Opts.CaptureMode, Limits: e.Opts.GatewayLimits, TLS: e.Opts.TLS,
+			ShapeExcludeSources: e.Opts.ShapeExcludeSources,
 		}
 		if len(e.Opts.Listeners) > 0 {
 			e.GatewayCfg.Format, e.GatewayCfg.Listen, e.GatewayCfg.TLS = gateway.ConfigFormatV2, "", nil

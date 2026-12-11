@@ -106,6 +106,9 @@ type Config struct {
 	// (for probes that assume a source).
 	TrustRule     string
 	TrustRevision int
+	// ShapeExclude are client sources whose requests are left out of the
+	// route shapes: authorised testers, whose traffic is not the users'.
+	ShapeExclude []netip.Prefix
 	// Live enables live publication of open transactions (nil: every
 	// transaction is one record at its end, as in E01).
 	Live *spool.LiveConfig
@@ -218,7 +221,8 @@ type Middleware struct {
 	shapes  shapeRing
 	sealing sync.WaitGroup
 	// inspectHeld is the memory reserved by inspections in progress.
-	inspectHeld atomic.Int64
+	inspectHeld   atomic.Int64
+	refusedLogged atomic.Int64 // unix nanos of the last warning that inspections are refused
 	// OnSealed is called with the sequence of each sealed record (tests).
 	OnSealed func(seq uint64, rec *contract.ProducerRecord)
 }
@@ -541,7 +545,8 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if preDT != nil {
 				preDT.Drop()
 			}
-			if len(bodyPrefix) == 0 && preTap == nil {
+			shaped := !m.shapeExcluded(client)
+			if shaped && len(bodyPrefix) == 0 && preTap == nil {
 				bodyPrefix = peekBodyForShape(r)
 			}
 			sw := &statusRecorder{ResponseWriter: w}
@@ -550,7 +555,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				preTap.finish(http.NewResponseController(w), time.Millisecond, 0, true)
 			}
 			m.Stats.PassedUncaptured.Add(1)
-			m.recordShape(observed, r, pathRes, queryRes, bodyPrefix, sw.status)
+			if shaped {
+				m.recordShape(observed, r, pathRes, queryRes, bodyPrefix, sw.status)
+			}
 			return
 		}
 	}
@@ -827,8 +834,9 @@ func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodyma
 		reserve = tap.declared
 	}
 	if m.inspectHeld.Add(reserve) > m.cfg.InspectMemory {
-		m.inspectHeld.Add(-reserve)
+		held := m.inspectHeld.Add(-reserve)
 		m.Stats.InspectionsRefused.Add(1)
+		m.warnInspectionRefused(held)
 		body.Stop = contract.InspectStopResources
 	} else {
 		var once sync.Once
@@ -840,6 +848,21 @@ func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodyma
 		InspectedBytes: min(int64(len(body.Prefix)), need), LimitBytes: need, BodyComplete: body.Complete && int64(len(body.Prefix)) <= need, StopReason: body.Stop,
 		WaitMS: time.Since(start).Milliseconds(), DecidedAt: time.Now().UTC(), Results: []contract.BodyInspectionMatch{}}
 	return body, insp, release
+}
+
+// warnInspectionRefused says, at most once in ten seconds, that request bodies
+// are not being inspected because the inspection memory budget is in use.
+// While that lasts every body clause is undecided, and one that fails closed
+// denies each request it would have inspected, a legitimate one too: an
+// operator must be able to see that it is happening, and why.
+func (m *Middleware) warnInspectionRefused(held int64) {
+	now := time.Now().UnixNano()
+	last := m.refusedLogged.Load()
+	if now-last < int64(10*time.Second) || !m.refusedLogged.CompareAndSwap(last, now) {
+		return
+	}
+	m.log.Warn("body inspections are refused: the inspection memory budget is in use, and body clauses are undecided (on_indeterminate applies) until it is free",
+		"refused_total", m.Stats.InspectionsRefused.Load(), "held_bytes", held, "limit_bytes", m.cfg.InspectMemory)
 }
 
 func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, reason string, decision Decision, probe *contract.Probe, refused *refusal) {
@@ -1232,6 +1255,20 @@ func (s *statusRecorder) Write(p []byte) (int, error) {
 }
 
 func (s *statusRecorder) Unwrap() http.ResponseWriter { return s.ResponseWriter }
+
+// shapeExcluded reports whether a request's shape is left out of what the
+// gateway reports: its client is one of the configured tester sources.
+func (m *Middleware) shapeExcluded(client policy.Client) bool {
+	if !client.Resolved {
+		return false
+	}
+	for _, prefix := range m.cfg.ShapeExclude {
+		if prefix.Contains(client.Addr.Unmap()) {
+			return true
+		}
+	}
+	return false
+}
 
 func (m *Middleware) recordShape(observed time.Time, r *http.Request, pathRes contract.PathResult, queryRes contract.QueryResult, bodyPrefix []byte, status int) {
 	if status == 0 {

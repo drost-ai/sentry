@@ -13,10 +13,20 @@ const FormatRouteShapeSnapshot = "drost.sentry.route-shapes.v1"
 // FieldShapeSummary summarizes observed byte lengths and character-class
 // counts for one parameter or structured body field on a route. No raw field
 // values, substrings or digests are ever stored.
+//
+// It describes the requests the gateway saw, not the requests the
+// application's users send: an attacker's requests that no control matched
+// are among them. Answered2xx, Answered4xx and Answered5xx say how the
+// requests that carried the field were answered, which is the only thing the
+// gateway knows about who sent them; a tester's requests can be left out at
+// the gateway (shape_exclude_sources).
 type FieldShapeSummary struct {
 	Location      string `json:"location" schema:"enum=query|header|multipart|json|form"`
 	Name          string `json:"name" schema:"minLength=1;maxLength=128"`
 	Seen          int64  `json:"seen" schema:"min=1"`
+	Answered2xx   int64  `json:"answered_2xx,omitempty" schema:"min=0"`
+	Answered4xx   int64  `json:"answered_4xx,omitempty" schema:"min=0"`
+	Answered5xx   int64  `json:"answered_5xx,omitempty" schema:"min=0"`
 	MinLen        int    `json:"min_len" schema:"min=0"`
 	MaxLen        int    `json:"max_len" schema:"min=0"`
 	Empty         int64  `json:"empty,omitempty" schema:"min=0"`
@@ -45,6 +55,9 @@ type RouteShapeEntry struct {
 	LastSeenAt    time.Time           `json:"last_seen_at"`
 }
 
+// MaxRouteShapes bounds the routes of one snapshot.
+const MaxRouteShapes = 128
+
 // RouteShapeSnapshot holds bounded sanitized route shapes for one target.
 type RouteShapeSnapshot struct {
 	Format    string            `json:"format" schema:"enum=drost.sentry.route-shapes.v1"`
@@ -61,8 +74,8 @@ func (s *RouteShapeSnapshot) Validate() error {
 	if !ValidName(s.Target) {
 		return errors.New("invalid target")
 	}
-	if len(s.Routes) > 128 {
-		return errors.New("routes exceeds 128 entries")
+	if len(s.Routes) > MaxRouteShapes {
+		return fmt.Errorf("routes exceeds %d entries", MaxRouteShapes)
 	}
 	for _, r := range s.Routes {
 		if r.Method == "" || r.CanonicalPath == "" || r.CanonicalPath[0] != '/' {
@@ -77,6 +90,9 @@ func (s *RouteShapeSnapshot) Validate() error {
 		for _, fs := range r.FieldShapes {
 			if fs.Name == "" || len(fs.Name) > 128 || fs.Seen < 1 || fs.MinLen < 0 || fs.MaxLen < fs.MinLen {
 				return errors.New("invalid field shape summary")
+			}
+			if fs.Answered2xx < 0 || fs.Answered4xx < 0 || fs.Answered5xx < 0 || fs.Answered2xx+fs.Answered4xx+fs.Answered5xx > fs.Seen {
+				return errors.New("field shape answered counts must be non-negative and at most seen")
 			}
 			switch fs.Location {
 			case "query", "header", "multipart", "json", "form":

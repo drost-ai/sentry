@@ -110,6 +110,11 @@ func Open(cfg *Config, opts Options) (*Gateway, error) {
 		InspectMemory:    cfg.Limits.InspectMemoryBytes,
 	}
 	ccfg.TrustRule, ccfg.TrustRevision = cfg.TrustRule()
+	for _, source := range cfg.ShapeExcludeSources {
+		if prefix, err := contract.ParseSourcePrefix(source); err == nil { // validated when the configuration was read
+			ccfg.ShapeExclude = append(ccfg.ShapeExclude, prefix)
+		}
+	}
 	ccfg.Live = liveConfig(cfg)
 	profile := "semantic_full"
 	if cfg.CaptureMode == capture.CaptureModeHitOnly {

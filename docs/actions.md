@@ -367,3 +367,109 @@ other clauses and enforced before forwarding (see
   Without `allow_body_probes` the verification stays `pending`.
 - Compiled literals and patterns are kept only in the sealed policy revision
   and the gateway's sealed policy cache.
+
+## Field conditions and structured body clauses
+
+A deny predicate can hold a named field to a condition, wherever the field
+travels: a header, a query parameter, a part of a `multipart/form-data`
+body, a field of a JSON body, a field of a form-encoded body. The conditions
+on headers and query parameters are clauses of the predicate (`headers`,
+`query`, up to 8 each). Those on body fields are groups inside the body
+clause (`body.multipart`, `body.json`, `body.form`, up to 8 each), and need
+what any body clause needs (above).
+
+### Operators
+
+| `op` | Matches when | `value` |
+|---|---|---|
+| `present`, `absent` | the field occurs, or does not | none |
+| `equals`, `contains`, `regex` | **any** occurrence of the field does | required |
+| `not_equals`, `not_regex` | the field occurs and **any** occurrence fails to conform | required |
+| `longer_than` | any occurrence is longer than `value` bytes, after decoding | a decimal number, 0 to 1048576 |
+
+- `not_equals` and `not_regex` are how a field is held to an allowlist: a
+  deny that matches whatever is not the legitimate shape. Because every
+  occurrence is judged, a field sent twice cannot carry a second value past
+  the condition. A field that is absent does not match them.
+- `not_regex` is anchored to the whole value (`\A(?:…)\z`); `regex` is
+  searched for anywhere in it. Patterns are RE2, within the published bounds
+  (a counted repetition of at most 100; program size × bytes examined within
+  the cost limit).
+- `longer_than` bounds a length without a pattern: a counted repetition
+  cannot express more than 100, and costs program size.
+- `ascii_case_insensitive` goes with `contains`, `regex` and `not_regex`.
+- `value` is printable ASCII, at most 256 bytes. A header's `name` is
+  lowercase; a query parameter, part or field name is compared as written.
+
+A predicate that uses `absent`, `not_equals`, `not_regex` or `longer_than`,
+or any structured body group, is request-predicate v2.
+
+### The body clause's groups are alternatives
+
+A body clause matches when **any** of these does: one of its literals occurs;
+its pattern matches; every `multipart` condition matches; every `json`
+condition matches; every `form` condition matches. Within a group the
+conditions are ANDed. The groups are alternatives so that one clause can
+hold the same field to the same rule in each encoding a route reads: a
+handler that reads a form usually reads it urlencoded and multipart alike,
+and a patch that names only one is walked around by sending the other.
+
+- `multipart`: `{"name", "field", "op", "value"}`. `field` is `value` (the
+  default), `filename` or `content_type`. A part is judged by its own bytes:
+  a binary file in another part does not make a text part undecidable, as it
+  does for `body.pattern`. A part whose value is not UTF-8 does not conform
+  to a `not_regex`. At most 64 parts are read.
+- `json`: `{"path", "op", "value"}`. A path is dot-separated, at most 8
+  segments; a literal dot in a key is `\.`. A path through a list reaches
+  every element. String values are compared decoded; a number or boolean is
+  compared as written, so `5`, `5.0` and `5e0` are different values. Under
+  `not_equals`, `not_regex` and `longer_than`, a value that is a list, an
+  object or `null` does not conform.
+- `form`: `{"name", "op", "value"}`, on an
+  `application/x-www-form-urlencoded` body, decoded as a query string is. A
+  body sent with no `Content-Type` is read as a form.
+
+### What is indeterminate
+
+A structured group that cannot decide a body does not report a non-match.
+The clause is indeterminate, with the reason in the record, and
+`on_indeterminate` applies:
+
+| Reason | When |
+|---|---|
+| `over_budget` | the body is longer than `max_inspect_bytes` and nothing in the inspected part matched: the field may occur again further on. Also a multipart body of more than 64 parts |
+| `malformed_multipart` | no boundary, a part with two `Content-Disposition` headers, an encoded or repeated parameter, a part charset other than UTF-8, a `Content-Transfer-Encoding` |
+| `malformed_json` | not valid JSON, a byte-order mark, anything after the value |
+| `duplicate_json_key` | an object gives a key twice, anywhere in the body: parsers disagree on which wins |
+| `json_too_deep`, `json_too_wide` | more than 32 levels; a path that reaches more than 64 values |
+| `malformed_form` | a `;`, an invalid percent-escape, a NUL in a name, more than 256 fields, a charset other than UTF-8 |
+| `encoding_unsupported`, `body_incomplete`, `inspection_resources_exhausted` | as for every body clause |
+
+A group does not decide a body that is another group's: a multipart or
+form-encoded body does not match the `json` group, and the other groups and
+clauses decide. The `json` group reads a body that begins with `{` or `[` as
+JSON whatever its `Content-Type` says. Where `json` is the clause's only
+group, a body that is neither JSON, multipart, form-encoded nor empty is
+`malformed_json`.
+
+**The inspection limit and uploads.** `over_budget` has no good answer on a
+route that takes large bodies. With `on_indeterminate: deny`, every body
+longer than the limit is denied: on an upload route, every real file. With
+`pass`, a client that puts a large part ahead of the field is never
+inspected. A clause on such a route should be installed knowing which of the
+two it does. `max_inspect_bytes` is not a bound on a field: use
+`longer_than`.
+
+### Verification
+
+Sentry's own probes cover these clauses. For each group the match probe
+carries a body the group matches (for an allowlist, a value that does not
+conform; for `longer_than`, a value one byte longer, where the bound is at
+most 4096) and the control probe one it does not. A clause Sentry cannot
+build a probe for stays `pending`, never `verified`.
+
+### Many findings on one control
+
+`citations.external_findings` on an action, and `external_findings` on a
+detection rule, name every finding a control answers, each with its proof
+digest. `external_finding_id` remains, as the first of them.
