@@ -482,13 +482,19 @@ what the clause is made of.
 
 `max_inspect_bytes` is not a bound on a field: use `longer_than`.
 
+An impact preview evaluates each recorded body on its inspected prefix only.
+It therefore counts a long multipart body as undecided where the gateway
+would go on and decide it, and for a clause of multipart conditions on a
+route with large recorded uploads it overstates what a deny matches.
+
 ### Matcher versions
 
 A compiled clause names the matcher that decides it. A clause with
 conditions on fields is compiled for `drost.sentry.body-matcher.v2`; one of
 literals and a pattern alone stays `drost.sentry.body-matcher.v1`, whose
-semantics v2 includes. A gateway refuses a policy set that names a matcher
-it does not implement, so a gateway from before field conditions does not
+semantics v2 includes. A request's record names the matcher its body clauses were decided
+with: the second only when one of them has conditions on fields. A gateway
+refuses a policy set that names a matcher it does not implement, so a gateway from before field conditions does not
 enforce what would be left of such a clause. `GET /v1/capabilities` gives the
 platform's matcher under `actions[].body.matcher`, and `sentry-match
 -features` lists `body_stream` when the offline matcher decides long

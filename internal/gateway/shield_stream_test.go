@@ -167,7 +167,7 @@ func TestAFieldOfALargeUploadIsDecidedWhereverItIs(t *testing.T) {
 				// And the denial is evidence, with how it was reached.
 				rec := recordByMarker(t, env, marker)
 				insp := rec.HTTP.Decision.Inspection
-				if insp == nil || len(insp.Results) != 1 || insp.StopReason != contract.InspectStopLimit {
+				if insp == nil || len(insp.Results) != 1 || insp.StopReason != contract.InspectStopLimit || insp.Matcher != contract.BodyMatcherVersionV2 {
 					t.Fatalf("inspection record %+v", insp)
 				}
 				if r := insp.Results[0]; r.Outcome != contract.InspectMatch || r.Applied != "denied" || !r.Streamed {

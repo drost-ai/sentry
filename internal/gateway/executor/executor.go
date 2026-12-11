@@ -356,6 +356,12 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 		matched = res.Outcome == contract.InspectMatch || indeterminate && indeterminateMatches(m)
 		return res, matched, indeterminate
 	}
+	// decidedWith notes the matcher a body clause that was evaluated is compiled for.
+	decidedWith := func(b *contract.CompiledBody) {
+		if body != nil && (d.BodyMatcher == "" || b.Matcher == contract.BodyMatcherVersionV2) {
+			d.BodyMatcher = b.Matcher
+		}
+	}
 	// evaluate applies a policy and notes its body clause's outcome.
 	evaluate := func(ap activePolicy) (matched, indeterminate bool, res *contract.BodyInspectionMatch) {
 		det := policy.EvaluateDetail(&ap.pol.Match, &req)
@@ -366,6 +372,7 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 			matched, indeterminate = ap.pol.Match.OnIndeterminate == "match", true
 		}
 		if det.Body != nil {
+			decidedWith(ap.pol.Match.Body)
 			if body == nil {
 				d.NeedsBody = max(d.NeedsBody, ap.pol.Match.Body.MaxInspectBytes)
 			} else if !protected || ap.pol.Kind == "exemption" {
@@ -445,6 +452,9 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 		det := policy.EvaluateDetail(&dr.Match, &req)
 		if det.Body != nil && body == nil {
 			d.NeedsBody = max(d.NeedsBody, dr.Match.Body.MaxInspectBytes)
+		}
+		if det.Body != nil {
+			decidedWith(dr.Match.Body)
 		}
 		matched, ind := false, det.BodyPassed
 		switch det.Outcome {

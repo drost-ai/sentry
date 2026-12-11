@@ -64,6 +64,10 @@ type Decision struct {
 	NeedsBody int64
 	// BodyResults are the body clause outcomes of a decision with a body.
 	BodyResults []*contract.BodyInspectionMatch
+	// BodyMatcher is the matcher version the body clauses of a decision
+	// with a body were decided with: the second only when one of them has
+	// conditions on fields.
+	BodyMatcher string
 	// Inspection is the pre-forward inspection record, set by capture.
 	Inspection *contract.BodyInspection
 	// Deferred are the policies and detection rules whose body clause the
@@ -607,6 +611,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 					insp.Results = append(insp.Results, *res)
 				}
 			}
+			if decision.BodyMatcher != "" {
+				insp.Matcher = decision.BodyMatcher
+			}
 			decision.Inspection = insp
 			bodyPrefix = body.Prefix
 			preInspected = true
@@ -710,6 +717,9 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if len(insp.Results) < 64 {
 				insp.Results = append(insp.Results, *res)
 			}
+		}
+		if decision.BodyMatcher != "" {
+			insp.Matcher = decision.BodyMatcher
 		}
 		decision.Inspection = insp
 		if probe == nil && refused == nil {
@@ -980,7 +990,7 @@ func (m *Middleware) inspect(r *http.Request, tap *bodyTap, need int64) (*bodyma
 		body.Prefix, body.Stop = tap.inspect(make([]byte, 0, reserve), need, m.cfg.InspectWait)
 		body.Complete = body.Stop == contract.InspectStopEnd
 	}
-	insp := &contract.BodyInspection{Mode: contract.InspectModePreForward, Representation: contract.RepresentationPayloadBytes, Matcher: bodymatch.Version,
+	insp := &contract.BodyInspection{Mode: contract.InspectModePreForward, Representation: contract.RepresentationPayloadBytes, Matcher: contract.BodyMatcherVersion,
 		InspectedBytes: min(int64(len(body.Prefix)), need), LimitBytes: need, BodyComplete: body.Complete && int64(len(body.Prefix)) <= need, StopReason: body.Stop,
 		WaitMS: time.Since(start).Milliseconds(), DecidedAt: time.Now().UTC(), Results: []contract.BodyInspectionMatch{}}
 	return body, insp, release
