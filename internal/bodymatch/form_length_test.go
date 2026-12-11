@@ -70,9 +70,10 @@ func TestFormFieldAllowlist(t *testing.T) {
 		{"a NUL in a name", form, "no%00te=x", undecide, contract.InspectMalformedForm},
 		{"a charset that is not UTF-8", form + "; charset=utf-7", "note=x+ACc-", undecide, contract.InspectMalformedForm},
 		{"more fields than are examined", form, strings.Repeat("a=1&", contract.MaxFormParams) + "note=x%27", undecide, contract.InspectMalformedForm},
-		// Another encoding is not a form: the clause says nothing of it.
-		{"a JSON body", "application/json", `{"note":"x' OR 1=1"}`, noMatch, ""},
-		{"a multipart body", "multipart/form-data; boundary=X", "--X\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nx'\r\n--X--\r\n", noMatch, ""},
+		// The same field sent in an encoding the clause has no group for has not been held to anything:
+		// the clause does not let it by as if it had.
+		{"a JSON body", "application/json", `{"note":"x' OR 1=1"}`, undecide, contract.InspectUnexpectedContentType},
+		{"a multipart body", "multipart/form-data; boundary=X", "--X\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\nx'\r\n--X--\r\n", undecide, contract.InspectUnexpectedContentType},
 	} {
 		c.run(t, m)
 	}

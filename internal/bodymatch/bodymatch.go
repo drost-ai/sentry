@@ -231,40 +231,22 @@ func (m *Matcher) Match(b *Body) Result {
 	if patternReason != "" {
 		return indeterminate(patternReason)
 	}
-	if len(m.multipart) > 0 {
-		matched, mpReason := m.evalMultipart(b, w, complete)
+	fields := len(m.multipart)+len(m.json)+len(m.form) > 0
+	if fields {
+		matched, reason := m.evalFields(b, w, complete)
 		if matched {
 			return Result{Outcome: contract.InspectMatch}
 		}
-		if mpReason != "" {
-			return indeterminate(mpReason)
-		}
-	}
-	if len(m.json) > 0 {
-		matched, jsReason := m.evalJSON(b, w, complete)
-		if matched {
-			return Result{Outcome: contract.InspectMatch}
-		}
-		if jsReason != "" {
-			return indeterminate(jsReason)
-		}
-	}
-	if len(m.form) > 0 {
-		matched, fmReason := m.evalForm(b, w, complete)
-		if matched {
-			return Result{Outcome: contract.InspectMatch}
-		}
-		if fmReason != "" {
-			return indeterminate(fmReason)
+		if reason != "" {
+			return indeterminate(reason)
 		}
 	}
 	if complete {
 		return Result{Outcome: contract.InspectNoMatch}
 	}
-	// Structured-only clauses that cleanly ruled out a non-matching Content-Type
-	// (e.g. a JSON rule seeing a non-JSON multipart upload) do not need the rest
-	// of an unrelated large upload body.
-	if len(m.literals) == 0 && m.re == nil && (len(m.multipart) > 0 || len(m.json) > 0 || len(m.form) > 0) {
+	// Conditions on fields that have decided they do not match need no more
+	// of the body: nothing in the rest of it can change that.
+	if len(m.literals) == 0 && m.re == nil && fields {
 		return Result{Outcome: contract.InspectNoMatch}
 	}
 	return indeterminate(incompleteReason(b, int64(len(b.Prefix)) > m.max))

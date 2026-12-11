@@ -1839,6 +1839,7 @@
               "json_too_deep",
               "json_too_wide",
               "malformed_form",
+              "unexpected_content_type",
               "inspection_resources_exhausted",
               "not_inspected"
             ],

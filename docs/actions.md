@@ -404,15 +404,37 @@ what any body clause needs (above).
 A predicate that uses `absent`, `not_equals`, `not_regex` or `longer_than`,
 or any structured body group, is request-predicate v2.
 
-### The body clause's groups are alternatives
+### One group reads a body
 
-A body clause matches when **any** of these does: one of its literals occurs;
-its pattern matches; every `multipart` condition matches; every `json`
-condition matches; every `form` condition matches. Within a group the
-conditions are ANDed. The groups are alternatives so that one clause can
-hold the same field to the same rule in each encoding a route reads: a
-handler that reads a form usually reads it urlencoded and multipart alike,
-and a patch that names only one is walked around by sending the other.
+A body clause matches when one of its literals occurs, when its pattern
+matches, or when its conditions on fields match. The conditions on fields
+are in up to three groups, one for each encoding (`multipart`, `json`,
+`form`), so that one clause can hold the same field to the same rule in
+each encoding a route reads: a handler that reads a form usually reads it
+urlencoded and multipart alike, and a patch that names only one is walked
+around by sending the other. Within a group the conditions are ANDed.
+
+A body is in one encoding, and **only the group for that encoding reads
+it**. The other groups say nothing of it, so a field cannot be present to
+one group and absent to another.
+
+- The encoding is the one the `Content-Type` names: `multipart/*`,
+  `application/x-www-form-urlencoded`, `application/json` or `+json`.
+- Where the content type names none of these, or there is none, the body is
+  what it begins as, because an application may read a body without looking
+  at its content type: an object or an array is JSON whatever it is labelled.
+  So is a body that begins with a byte-order mark or a NUL, behind which a
+  parser that sniffs the character encoding finds JSON; the strict reader
+  here does not accept those, and the body is `malformed_json`. A body with
+  no content type that is none of this is read as a form.
+- **A body in an encoding the clause has no group for is undecided**
+  (`unexpected_content_type`), as is a body labelled as something that is
+  none of the three and is not JSON. The conditions were written to hold a
+  field to something, and a body that carries the field some other way has
+  not been held to it. With `on_indeterminate: deny` such a body is denied:
+  give a clause a group for every encoding the route legitimately takes.
+- A request with no body carries no field in any encoding. A group matches
+  it if all the group asks is that fields be `absent`, and not otherwise.
 
 - `multipart`: `{"name", "field", "op", "value"}`. `field` is `value` (the
   default), `filename` or `content_type`. A part is judged by its own bytes:
@@ -449,14 +471,8 @@ The clause is indeterminate, with the reason in the record, and
 | `duplicate_json_key` | an object gives a key twice, anywhere in the body: parsers disagree on which wins |
 | `json_too_deep`, `json_too_wide` | more than 32 levels; a path that reaches more than 64 values |
 | `malformed_form` | a `;`, an invalid percent-escape, a NUL in a name, more than 256 fields, a charset other than UTF-8 |
+| `unexpected_content_type` | the body is in an encoding the clause has no group for; it is labelled as something none of the groups reads and is not JSON; the request has several `Content-Type` headers, or one that cannot be parsed and names none of the three |
 | `encoding_unsupported`, `body_incomplete`, `inspection_resources_exhausted` | as for every body clause |
-
-A group does not decide a body that is another group's: a multipart or
-form-encoded body does not match the `json` group, and the other groups and
-clauses decide. The `json` group reads a body that begins with `{` or `[` as
-JSON whatever its `Content-Type` says. Where `json` is the clause's only
-group, a body that is neither JSON, multipart, form-encoded nor empty is
-`malformed_json`.
 
 **Bodies longer than the inspection limit.** What decides them depends on
 what the clause is made of.

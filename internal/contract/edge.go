@@ -80,8 +80,12 @@ const (
 	InspectJSONTooDeep         = "json_too_deep"
 	InspectJSONTooWide         = "json_too_wide"
 	InspectMalformedForm       = "malformed_form"
-	InspectResourcesExhausted  = "inspection_resources_exhausted"
-	InspectNotInspected        = "not_inspected"
+	// InspectUnexpectedContentType: the body is in an encoding that the
+	// clause's conditions on fields have no group for, or its content type
+	// cannot be told (given twice, or unparsable).
+	InspectUnexpectedContentType = "unexpected_content_type"
+	InspectResourcesExhausted    = "inspection_resources_exhausted"
+	InspectNotInspected          = "not_inspected"
 
 	// Why inspection stopped reading the body.
 	InspectStopEnd       = "end_of_body"
@@ -130,7 +134,7 @@ type BodyInspectionMatch struct {
 	PolicyID string `json:"policy_id" schema:"pattern=^po_[a-z2-7]{26}$"`
 	Revision int    `json:"revision" schema:"min=1"`
 	Outcome  string `json:"outcome" schema:"enum=match|no_match|indeterminate"`
-	Reason   string `json:"reason,omitempty" schema:"enum=over_budget|body_incomplete|encoding_unsupported|invalid_utf8|part_invalid_utf8|malformed_multipart|malformed_json|duplicate_json_key|json_too_deep|json_too_wide|malformed_form|inspection_resources_exhausted|not_inspected"`
+	Reason   string `json:"reason,omitempty" schema:"enum=over_budget|body_incomplete|encoding_unsupported|invalid_utf8|part_invalid_utf8|malformed_multipart|malformed_json|duplicate_json_key|json_too_deep|json_too_wide|malformed_form|unexpected_content_type|inspection_resources_exhausted|not_inspected"`
 	Applied  string `json:"applied" schema:"enum=denied|would_deny|passed|indeterminate_denied|indeterminate_passed|exempted|would_exempt|not_exempted|not_decided"`
 	// Streamed: the outcome was reached on the body as it arrived, beyond
 	// the inspected prefix. A request denied this way had begun to be

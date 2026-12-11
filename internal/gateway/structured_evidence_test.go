@@ -130,6 +130,7 @@ func TestStructuredIndeterminateDenialsAreRecorded(t *testing.T) {
 		{"an array with more values than are examined", "/api/documents/confirm", "application/json", wide, contract.InspectJSONTooWide},
 		{"a part with two dispositions", "/api/documents", "multipart/form-data; boundary=" + b, twoDispositions, contract.InspectMalformedMultipart},
 		{"a form that frameworks split differently", "/api/notes", "application/x-www-form-urlencoded", []byte("a=1;note=x%27"), contract.InspectMalformedForm},
+		{"the field in an encoding the clause has no group for", "/api/notes", "application/json", []byte(`{"note":"x' OR 1=1"}`), contract.InspectUnexpectedContentType},
 	}
 	for _, c := range denied {
 		if got := post(c.path, c.ct, c.body); got != http.StatusForbidden {

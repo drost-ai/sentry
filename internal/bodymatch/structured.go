@@ -294,12 +294,9 @@ func (m *Matcher) evalForm(b *Body, w []byte, complete bool) (bool, string) {
 	if multiCT {
 		return false, contract.InspectMalformedForm
 	}
-	mt, params, err := mediaTypeOf(rawCT)
+	_, params, err := mediaTypeOf(rawCT)
 	if strings.TrimSpace(rawCT) != "" && err != nil {
 		return false, contract.InspectMalformedForm
-	}
-	if mt != "" && mt != "application/x-www-form-urlencoded" {
-		return false, ""
 	}
 	for k, v := range params {
 		if strings.ToLower(k) != "charset" || !isUTF8Charset(v) {
@@ -367,6 +364,125 @@ func (m *Matcher) evalForm(b *Body, w []byte, complete bool) (bool, string) {
 		return false, firstIndet
 	}
 	return true, ""
+}
+
+// The encodings a body can be in, as far as conditions on fields go.
+const (
+	encNone      = iota // no body, and no word of what it would have been
+	encMultipart        // multipart/*
+	encJSON             // JSON by its content type, or by how it begins
+	encForm             // application/x-www-form-urlencoded, or a body with no content type that is nothing else
+	encOther            // something no group reads
+	encUndecided        // it cannot be told
+)
+
+var (
+	bomUTF8    = []byte{0xef, 0xbb, 0xbf}
+	bomUTF16BE = []byte{0xfe, 0xff}
+	bomUTF16LE = []byte{0xff, 0xfe}
+)
+
+// beginsAsJSON reports whether a body with no JSON content type begins as
+// one that a parser would still read as JSON: with an object or an array, or
+// with a byte-order mark or a NUL, behind which a parser that sniffs the
+// character encoding finds its JSON. The second kind is never valid to the
+// strict reader here, so it comes out as malformed and not as some other
+// encoding in which the field would simply be absent.
+func beginsAsJSON(w []byte) bool {
+	if t := bytes.TrimLeft(w, " \t\r\n"); len(t) > 0 && (t[0] == '{' || t[0] == '[') {
+		return true
+	}
+	if bytes.HasPrefix(w, bomUTF8) || bytes.HasPrefix(w, bomUTF16BE) || bytes.HasPrefix(w, bomUTF16LE) {
+		return true
+	}
+	return bytes.IndexByte(w[:min(4, len(w))], 0) >= 0
+}
+
+// bodyEncoding is the encoding the body is in: by its content type, and
+// where that names none of the three, by how the body begins. An application
+// may read a body without looking at its content type, so a content type
+// that says "text/plain" over a JSON object does not make it something else.
+func bodyEncoding(b *Body, w []byte, complete bool) (enc int, reason string) {
+	rawCT, several := b.effectiveContentType()
+	if several {
+		return encUndecided, contract.InspectUnexpectedContentType
+	}
+	mt, _, err := mediaTypeOf(rawCT)
+	if strings.TrimSpace(rawCT) != "" && err != nil {
+		// A content type that cannot be parsed (a parameter given twice, say) is read one way by
+		// one framework and another way by the next. It is malformed for what it set out to be.
+		bare, _, _ := strings.Cut(strings.ToLower(strings.TrimSpace(rawCT)), ";")
+		switch bare = strings.TrimSpace(bare); {
+		case strings.HasPrefix(bare, "multipart/"):
+			return encUndecided, contract.InspectMalformedMultipart
+		case bare == "application/x-www-form-urlencoded":
+			return encUndecided, contract.InspectMalformedForm
+		case bare == "application/json" || strings.HasSuffix(bare, "+json"):
+			return encUndecided, contract.InspectMalformedJSON
+		}
+		return encUndecided, contract.InspectUnexpectedContentType
+	}
+	switch {
+	case strings.HasPrefix(mt, "multipart/"):
+		return encMultipart, ""
+	case mt == "application/x-www-form-urlencoded":
+		return encForm, ""
+	case mt == "application/json" || strings.HasSuffix(mt, "+json"):
+		return encJSON, ""
+	}
+	switch {
+	case len(w) == 0 && !complete:
+		return encUndecided, incompleteReason(b, false)
+	case len(w) == 0:
+		return encNone, ""
+	case beginsAsJSON(w):
+		return encJSON, ""
+	case mt != "":
+		return encOther, ""
+	case bytes.HasPrefix(bytes.TrimSpace(w), []byte("--")):
+		return encMultipart, "" // parts with no boundary declared: the group that reads them says so
+	}
+	return encForm, ""
+}
+
+// evalFields decides the clause's conditions on fields. A body is in one
+// encoding, and the group for that encoding reads it: the other groups say
+// nothing about it, so a field cannot be present to one and absent to
+// another. A body in an encoding the clause has no group for is undecided:
+// the conditions were written to hold a field to something, and a body that
+// carries the field some other way has not been held to it.
+func (m *Matcher) evalFields(b *Body, w []byte, complete bool) (bool, string) {
+	enc, reason := bodyEncoding(b, w, complete)
+	switch {
+	case enc == encUndecided:
+		return false, reason
+	case enc == encNone:
+		return m.matchesNoFields(), ""
+	case enc == encMultipart && len(m.multipart) > 0:
+		return m.evalMultipart(b, w, complete)
+	case enc == encJSON && len(m.json) > 0:
+		return m.evalJSON(b, w, complete)
+	case enc == encForm && len(m.form) > 0:
+		return m.evalForm(b, w, complete)
+	}
+	return false, contract.InspectUnexpectedContentType
+}
+
+// matchesNoFields is the clause's outcome on a request with no body: there
+// is no field in it in any encoding, so a group matches if all it asks is
+// that fields be absent.
+func (m *Matcher) matchesNoFields() bool {
+	absent := func(n int, op func(int) string) bool {
+		for i := 0; i < n; i++ {
+			if op(i) != "absent" {
+				return false
+			}
+		}
+		return n > 0
+	}
+	return absent(len(m.multipart), func(i int) string { return m.multipart[i].op }) ||
+		absent(len(m.json), func(i int) string { return m.json[i].op }) ||
+		absent(len(m.form), func(i int) string { return m.form[i].op })
 }
 
 func (b *Body) effectiveContentType() (string, bool) {
@@ -624,32 +740,11 @@ func (c *compiledValueOp) evalJSONValues(vals []jsonVal, truncated bool) condOut
 	}
 }
 
+// evalJSON decides the JSON conditions over a body that evalFields has taken
+// for JSON: by its content type, or by how it begins.
 func (m *Matcher) evalJSON(b *Body, w []byte, complete bool) (bool, string) {
-	rawCT, multiCT := b.effectiveContentType()
-	if multiCT {
-		return false, contract.InspectMalformedJSON
-	}
-	mt, _, ctErr := mediaTypeOf(rawCT)
-	if strings.TrimSpace(rawCT) != "" && ctErr != nil {
-		return false, contract.InspectMalformedJSON
-	}
-	trimmed := bytes.TrimSpace(w)
-	isJSONCT := mt == "application/json" || strings.HasSuffix(mt, "+json")
-	looksJSON := len(trimmed) > 0 && (trimmed[0] == '{' || trimmed[0] == '[')
-
-	if !isJSONCT && !looksJSON {
-		if strings.HasPrefix(mt, "multipart/") || mt == "application/x-www-form-urlencoded" || len(trimmed) == 0 {
-			return false, ""
-		}
-		if len(m.multipart) > 0 || len(m.form) > 0 {
-			return false, ""
-		}
-	}
-	if len(trimmed) == 0 {
-		if isJSONCT {
-			return false, contract.InspectMalformedJSON
-		}
-		return false, ""
+	if len(bytes.TrimSpace(w)) == 0 {
+		return false, contract.InspectMalformedJSON // a body said to be JSON, with nothing in it
 	}
 	if !complete {
 		return false, incompleteReason(b, int64(len(b.Prefix)) > m.max)

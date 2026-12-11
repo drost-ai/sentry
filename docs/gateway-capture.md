@@ -325,7 +325,8 @@ anything**:
   body is parsed within the same inspected prefix and the same memory; what
   frameworks would read differently is indeterminate, with its reason in the
   record (`malformed_multipart`, `malformed_json`, `duplicate_json_key`,
-  `json_too_deep`, `json_too_wide`, `malformed_form`).
+  `json_too_deep`, `json_too_wide`, `malformed_form`), and so is a body in an
+  encoding the clause has no group for (`unexpected_content_type`).
 
 ### Deciding a longer upload as it arrives
 

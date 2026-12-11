@@ -133,10 +133,11 @@ func TestJSONStructuredAllowlistAndAmbiguity(t *testing.T) {
 	if res := m.Match(&bodymatch.Body{Prefix: []byte(`{"document_key":"uploads/ok.png","document_key":"../evil"}`), Complete: true, ContentType: "application/json"}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectDuplicateJSONKey {
 		t.Fatalf("duplicate JSON keys must be indeterminate duplicate_json_key, got %+v", res)
 	}
-	// Unrelated large truncated multipart upload returns NoMatch on a JSON-only clause.
+	// A multipart upload to a route whose clause has only a JSON group is in an encoding the clause has no
+	// group for. The field could be in it: it is undecided, whatever its length, and not let by.
 	largeMP := []byte("------Bound\r\nContent-Disposition: form-data; name=\"f\"\r\n\r\n" + strings.Repeat("A", 1024))
-	if res := m.Match(&bodymatch.Body{Prefix: largeMP, Complete: false, Stop: contract.InspectStopLimit, ContentType: "multipart/form-data; boundary=----Bound"}); res.Outcome != contract.InspectNoMatch {
-		t.Fatalf("unrelated truncated multipart request on JSON-only matcher should be no_match, got %+v", res)
+	if res := m.Match(&bodymatch.Body{Prefix: largeMP, Complete: false, Stop: contract.InspectStopLimit, ContentType: "multipart/form-data; boundary=----Bound"}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectUnexpectedContentType {
+		t.Fatalf("a multipart request on a JSON-only clause should be undecided, got %+v", res)
 	}
 
 	// Array fan-out check: items.id must all be numeric.
@@ -229,13 +230,10 @@ func TestMultipartParserDifferentialSmugglingFailsClosed(t *testing.T) {
 		"Content-Transfer-Encoding: quoted-printable\r\n\r\n=44=52=4F=50\r\n--" + boundary + "--\r\n")
 	assertIndet("Content-Transfer-Encoding quoted-printable", &bodymatch.Body{Prefix: cteQP, Complete: true, ContentType: ct})
 
-	// 8. Duplicate Content-Type HTTP headers on the request.
-	assertIndet("duplicate Content-Type request headers", &bodymatch.Body{
-		Prefix:       cleanBody,
-		Complete:     true,
-		ContentType:  "text/plain",
-		ContentTypes: []string{"text/plain", ct},
-	})
+	// 8. Duplicate Content-Type HTTP headers on the request: which one the application reads cannot be told.
+	if res := m.Match(&bodymatch.Body{Prefix: cleanBody, Complete: true, ContentType: "text/plain", ContentTypes: []string{"text/plain", ct}}); res.Outcome != contract.InspectIndeterminate || res.Reason != contract.InspectUnexpectedContentType {
+		t.Fatalf("duplicate Content-Type request headers: expected indeterminate unexpected_content_type, got %+v", res)
+	}
 
 	// 9. Explicit charset=utf-8 and WebKitFormBoundary names containing "Boundary" remain clean and pass!
 	webkitBody := bytes.ReplaceAll(cleanBody, []byte(boundary), []byte("----WebKitFormBoundary7MA4YWxkTrZu0gW"))
