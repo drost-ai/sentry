@@ -17,6 +17,9 @@
 // it came from that address (a probe is never forwarded upstream):
 //
 //	Sentry-Probe: v2.<probe_id>.<expected>.<unix_seconds>.<source>.<hex MAC>
+//
+// The gateway's answer to a probe it denies names every policy that denies
+// it (DeniedByHeader).
 package probe
 
 import (
@@ -37,6 +40,20 @@ import (
 
 // Header is the probe header name.
 const Header = "Sentry-Probe"
+
+// DeniedByHeader is the response header in which a gateway tells an
+// authenticated probe every enforced policy that denies it, in the order it
+// reached them: `<policy_id>@<revision>`, comma separated. The first is the
+// policy the answer's Sentry-Decision names. A client is told that one alone.
+//
+// A verifier asks about one policy, and two policies may deny the same
+// request: without this, the policy reached second could not be told from
+// one that does nothing.
+const DeniedByHeader = "Sentry-Probe-Denied-By"
+
+// MaxDeniedBy bounds that header: a probe that more policies deny is told
+// the first of them.
+const MaxDeniedBy = 32
 
 // MaxAge bounds clock skew and replay windows.
 const MaxAge = 60 * time.Second

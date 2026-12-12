@@ -26,6 +26,7 @@ import (
 	"net/url"
 	"regexp"
 	"regexp/syntax"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -135,6 +136,11 @@ type probeRequest struct {
 	query    url.Values
 	headers  http.Header
 	expect   string // policy expected to deny (for deny expectations)
+	// policy and revision are the policy the probe asks about: the one
+	// expected to deny it, or, where it is expected to pass, the one expected
+	// not to. Another policy may deny the same request and be reached first.
+	policy   string
+	revision int
 	// source, when set, is the client address the gateway evaluates the
 	// probe as (a signed v2 probe), for source clauses.
 	source string
@@ -224,12 +230,17 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		}
 	}
 	passed, rejected := true, false
+	// others are the policies that answered a probe in place of the one it
+	// asks about: they deny the same request.
+	var others []string
 	for _, g := range bases {
 		for _, p := range probes {
 			obs := v.send(ctx, g.ProbeBaseURL, cfg, p)
 			obs.Gateway = g.Name
 			if !obs.Passed {
 				passed = false
+			} else if obs.PolicyID != "" && obs.PolicyID != p.policy && !slices.Contains(others, obs.PolicyID) {
+				others = append(others, obs.PolicyID)
 			}
 			rejected = rejected || obs.SentryDecision == "probe_rejected"
 			result.Probes = append(result.Probes, obs)
@@ -240,6 +251,15 @@ func (v *Verifier) Verify(ctx context.Context, actionID string, release bool) (c
 		result.State, result.VerifiedAt = "verified", &now
 		if release {
 			result.Note = "policy no longer denies a matching request"
+		}
+		if len(others) > 0 {
+			// The observations name the policy that answered. Say why a probe
+			// another policy answered still shows this policy's effect.
+			also := "another policy denies some of these probes too and answers first (" + strings.Join(others, ", ") + "): judged by the policies the gateway names for each"
+			if result.Note != "" {
+				also = result.Note + "; " + also
+			}
+			result.Note = truncate(also, 256)
 		}
 	} else if len(probes) == 0 {
 		result.State, result.Note = "pending", "no probe could be constructed for this predicate"
@@ -277,6 +297,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 			return nil, errNotProbeable{"no generated probe satisfies every clause of this predicate"}
 		}
 		match.kind, match.expected, match.expect = "match", "deny", fmt.Sprintf("policy=%s; revision=%d", pol.PolicyID, pol.Revision)
+		match.policy, match.revision = pol.PolicyID, pol.Revision
 		if release {
 			match.expected = "pass"
 			return []probeRequest{match}, nil
@@ -303,6 +324,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 			return nil, err
 		}
 		both.kind, both.expected = "match", "pass"
+		both.policy, both.revision = denyPol.PolicyID, denyPol.Revision
 		if release {
 			both.expected, both.expect = "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
 			return []probeRequest{both}, nil
@@ -315,6 +337,7 @@ func (v *Verifier) plan(tx *store.Tx, cfg contract.TargetConfig, a contract.Acti
 			return nil, err
 		}
 		denyOnly.kind, denyOnly.expected, denyOnly.expect = "control", "deny", fmt.Sprintf("policy=%s; revision=%d", denyPol.PolicyID, denyPol.Revision)
+		denyOnly.policy, denyOnly.revision = denyPol.PolicyID, denyPol.Revision
 		return []probeRequest{both, denyOnly}, nil
 	}
 	return nil, fmt.Errorf("unsupported action type")
@@ -892,13 +915,46 @@ func (v *Verifier) send(ctx context.Context, base string, cfg contract.TargetCon
 	if i := strings.Index(obs.SentryDecision, "policy="); i >= 0 {
 		obs.PolicyID = truncate(strings.SplitN(obs.SentryDecision[i+7:], ";", 2)[0], 64)
 	}
-	switch p.expected {
-	case "deny":
-		obs.Passed = resp.StatusCode >= 400 && resp.StatusCode < 500 && resp.Header.Get("Sentry-Origin") == "sentry" && obs.SentryDecision == "deny; "+p.expect
-	default:
-		obs.Passed = resp.StatusCode == http.StatusNoContent && obs.SentryDecision == "probe_pass_not_forwarded"
-	}
+	obs.Passed = p.answered(resp.StatusCode, resp.Header.Get("Sentry-Origin"), obs.SentryDecision, resp.Header.Values(probe.DeniedByHeader))
 	return obs
+}
+
+// answered reports whether a gateway's answer to the probe is the expected
+// effect of the policy the probe asks about.
+//
+// The gateway answers a denied request with the first policy that denies
+// it. Two policies may deny the same request, so that policy need not be the
+// one asked about: a gateway that says which policies deny a probe (the
+// Sentry-Probe-Denied-By header) is taken at its word on each of them. A probe
+// expected to be denied is, when its policy is among them at its revision. A
+// probe expected to pass does, when it is denied and its policy is not among
+// them: it is another policy that denies it. A gateway that does not say is
+// judged by the policy that answered, as before.
+func (p probeRequest) answered(status int, origin, decision string, deniedBy []string) bool {
+	denied := status >= 400 && status < 500 && origin == "sentry" && strings.HasPrefix(decision, "deny; ")
+	by := map[string]bool{}
+	for _, value := range deniedBy {
+		for _, entry := range strings.Split(value, ",") {
+			if entry = strings.TrimSpace(entry); entry != "" {
+				by[entry] = true
+			}
+		}
+	}
+	if p.expected == "deny" {
+		return denied && (decision == "deny; "+p.expect || p.policy != "" && by[fmt.Sprintf("%s@%d", p.policy, p.revision)])
+	}
+	if status == http.StatusNoContent && decision == "probe_pass_not_forwarded" {
+		return true
+	}
+	if !denied || len(by) == 0 || p.policy == "" {
+		return false
+	}
+	for entry := range by {
+		if id, _, _ := strings.Cut(entry, "@"); id == p.policy {
+			return false
+		}
+	}
+	return true
 }
 
 func (p probeRequest) uri() string {

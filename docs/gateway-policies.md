@@ -101,6 +101,21 @@ and only a new authorized action (renewal) can extend protection.
   denied by that exact policy revision and the control passes. Probes are
   evaluated against the installed policies but never forwarded upstream, and
   their evidence is excluded from detection and impact previews.
+- Two policies may deny the same request (two fields that each give an attack
+  away are two predicates), and a denial names the first policy that matches:
+  policies are tried in the order of their ids. So that the policy reached
+  second is not taken for one that does nothing, the gateway's answer to an
+  authenticated probe it denies also names every enforced policy that denies
+  it, in that order: `Sentry-Probe-Denied-By: <policy_id>@<revision>, ...` (at
+  most 32). A client is never sent this header. The verifier judges a probe by
+  the policy it asks about: a matching probe is denied by the policy when the
+  policy is among those named, at its revision; a probe that should pass does
+  when the policy is not among them, though another policy denies it. The
+  observation still records the policy that answered, and the verification's
+  note says that another policy answered first. A gateway that does not send
+  the header is judged by the policy that answered
+  (`TestAPolicyIsVerifiedThoughAnotherDeniesTheSameRequests`,
+  `TestAProbeIsJudgedByThePolicyItAsksAbout`).
 - The probe header is reserved (EC-14 EL-01). A request that carries it but
   fails authentication, freshness, target or replay checks, carries it more
   than once, or reaches a gateway without the probe key is answered by Sentry
@@ -110,7 +125,8 @@ and only a new authorized action (renewal) can extend protection.
   rejected fails with a note saying so (probe key, clock or target
   mismatch); the request never becomes application traffic.
 - After revocation (`revoking → reverted`) or expiry, a release verification
-  checks that the matching probe is no longer denied. `reverted` is recorded
+  checks that the matching probe is no longer denied by the released policy
+  (another policy that denies the same request does not make a release fail). `reverted` is recorded
   only when the executor acknowledges the control's removal revision (the
   first set revision without it, stamped when that revision is built) or a
   later one.

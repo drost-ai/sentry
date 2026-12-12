@@ -482,7 +482,34 @@ func ErrorHandler(log *slog.Logger) func(http.ResponseWriter, *http.Request, err
 	}
 }
 
+// answerProbe answers an authenticated verification probe with what the
+// installed policies decide. It is never forwarded. A denied request is
+// answered with the first policy that denies it, which is all a client is
+// told. A verifier asks about one policy in particular, and two policies may
+// deny the same request: so a probe is also told every enforced policy that
+// denies it, in the order the gateway reached them (probeauth.DeniedByHeader).
+func answerProbe(w http.ResponseWriter, d Decision) {
+	if d.Deny == nil {
+		writeSentry(w, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
+		return
+	}
+	var by []string
+	for _, m := range d.Matches {
+		if m.Kind == "deny" && m.Effect == "denied" && len(by) < probeauth.MaxDeniedBy {
+			by = append(by, fmt.Sprintf("%s@%d", m.PolicyID, m.Revision))
+		}
+	}
+	writeSentryWith(w, d.Deny.Status, "denied", d.Deny.PolicyID, d.Deny.Revision, func(h http.Header) {
+		h.Set(probeauth.DeniedByHeader, strings.Join(by, ", "))
+	})
+}
+
 func writeSentry(w http.ResponseWriter, status int, reason, policy string, revision int) {
+	writeSentryWith(w, status, reason, policy, revision, nil)
+}
+
+// writeSentryWith is writeSentry with headers of the caller's beside its own.
+func writeSentryWith(w http.ResponseWriter, status int, reason, policy string, revision int, more func(http.Header)) {
 	h := w.Header()
 	id := h.Get(RequestIDHeader)
 	for k := range h {
@@ -499,6 +526,9 @@ func writeSentry(w http.ResponseWriter, status int, reason, policy string, revis
 		decision = fmt.Sprintf("deny; policy=%s; revision=%d", policy, revision)
 	}
 	h.Set("Sentry-Decision", decision)
+	if more != nil {
+		more(h)
+	}
 	w.WriteHeader(status)
 	body, _ := json.Marshal(map[string]string{"error": reason, "origin": "sentry"})
 	w.Write(append(body, '\n'))
@@ -778,11 +808,7 @@ func (m *Middleware) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			disposition = contract.DispositionProbe
 			earlyBlock = true
 			st.origin, st.reason = contract.OriginSentry, "verification_probe"
-			if decision.Deny != nil {
-				writeSentry(resp, decision.Deny.Status, "denied", decision.Deny.PolicyID, decision.Deny.Revision)
-			} else {
-				writeSentry(resp, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
-			}
+			answerProbe(resp, decision)
 			rc.Flush()
 		case refused != nil:
 			// A stale, forged or replayed verification request, or a request
@@ -1025,11 +1051,7 @@ func (m *Middleware) serveUncaptured(w http.ResponseWriter, r *http.Request, rea
 	}
 	// Capture failure never disables enforcement: installed denies still apply.
 	if probe != nil {
-		if decision.Deny != nil {
-			writeSentry(w, decision.Deny.Status, "denied", decision.Deny.PolicyID, decision.Deny.Revision)
-		} else {
-			writeSentry(w, http.StatusNoContent, "probe_pass_not_forwarded", "", 0)
-		}
+		answerProbe(w, decision)
 		return
 	}
 	if decision.Deny != nil {

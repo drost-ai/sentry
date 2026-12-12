@@ -524,6 +524,11 @@ conform; for `longer_than`, a value one byte longer, where the bound is at
 most 4096) and the control probe one it does not. A clause Sentry cannot
 build a probe for stays `pending`, never `verified`.
 
+Two actions on one route may deny the same request, as when either of two
+fields gives an attack away. Each is verified for its own policy, whichever
+of them the gateway reaches first
+([gateway-policies.md](gateway-policies.md), `Sentry-Probe-Denied-By`).
+
 ### Many findings on one control
 
 `citations.external_findings` on an action, and `external_findings` on a
