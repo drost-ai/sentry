@@ -30,7 +30,7 @@ import (
 // features names what this build understands, so a caller can refuse a build
 // that would silently ignore part of a sample (an older build drops
 // body_base64 and matches an empty body).
-var features = []string{"body_base64", "body_encoding_dispatch", "body_form", "body_json", "body_multipart", "body_stream", "conditions", "field_length", "field_negation", "indeterminate_reason", "query_map_encoding", "strict_samples"}
+var features = []string{"body_base64", "body_encoding_dispatch", "body_form", "body_json", "body_multipart", "body_stream", "conditions", "field_length", "field_negation", "indeterminate_reason", "path_case_insensitive", "query_map_encoding", "strict_samples"}
 
 type sampleRequest struct {
 	Label       string            `json:"label,omitempty"`

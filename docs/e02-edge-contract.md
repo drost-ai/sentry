@@ -282,7 +282,10 @@ Compiled policies use language `drost.sentry.metadata-predicate.v1` when
 they carry no new clause (E01 gateways keep working) and
 `drost.sentry.request-predicate.v2` otherwise. A gateway that does not know a
 policy's language rejects it, the executor reports `rejected`, and the action
-fails visibly; nothing installs a partial predicate.
+fails visibly; nothing installs a partial predicate. A policy whose path is
+compared without regard to case (`route.path.ascii_case_insensitive`,
+[actions.md](actions.md)) is `drost.sentry.request-predicate.v3`, for the same
+reason: a gateway that knew only v2 would compare the path as written.
 
 ### 4.2 Body clause and matcher (`payload_bytes.v1`)
 

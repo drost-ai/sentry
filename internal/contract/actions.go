@@ -24,6 +24,12 @@ const (
 	// PolicyLanguageV2 adds source and body clauses. Policies without them
 	// keep PolicyLanguageVersion so E01 gateways still install them.
 	PolicyLanguageV2 = "drost.sentry.request-predicate.v2"
+	// PolicyLanguageV3 adds a path compared without regard to the case of
+	// ASCII letters (PathMatch.ASCIICaseInsensitive). It is a language of its
+	// own, and used only by a policy with such a path: a gateway that does not
+	// know it rejects the policy, where one that read the path as it reads any
+	// other would enforce less than was asked and say nothing.
+	PolicyLanguageV3 = "drost.sentry.request-predicate.v3"
 )
 
 // Action types implemented in E01. Any other type is rejected; body-content
@@ -743,13 +749,44 @@ type CompiledCondition struct {
 type PathMatch struct {
 	Op    string `json:"op" schema:"enum=exact|prefix"`
 	Value string `json:"value" schema:"maxLength=1024"`
+	// ASCIICaseInsensitive compares the path without regard to the case of
+	// ASCII letters, for an application, or a proxy in front of it, that
+	// routes /Api and /api alike. Nothing else of the path is folded: it is
+	// canonicalized as every path is, and then compared. Only a path given
+	// in the request may ask for it; an approved route and a path handle
+	// name one path as the target's configuration or the evidence has it.
+	ASCIICaseInsensitive bool `json:"ascii_case_insensitive,omitempty"`
+}
+
+// Matches reports whether a canonical path satisfies the selector.
+func (p PathMatch) Matches(canonical string) bool {
+	if p.ASCIICaseInsensitive {
+		return PathMatches(p.Op, ASCIILower(p.Value), ASCIILower(canonical))
+	}
+	return PathMatches(p.Op, p.Value, canonical)
+}
+
+// ASCIILower lowers the ASCII letters of s and leaves every other byte.
+func ASCIILower(s string) string {
+	for i := 0; i < len(s); i++ {
+		if c := s[i]; c >= 'A' && c <= 'Z' {
+			b := []byte(s)
+			for j := i; j < len(b); j++ {
+				if b[j] >= 'A' && b[j] <= 'Z' {
+					b[j] += 'a' - 'A'
+				}
+			}
+			return string(b)
+		}
+	}
+	return s
 }
 
 // CompiledMatch is the gateway-evaluable predicate. Source and body clauses
 // exist only in language drost.sentry.request-predicate.v2; a gateway that
 // does not know a policy's language rejects the policy.
 type CompiledMatch struct {
-	Language        string              `json:"language" schema:"enum=drost.sentry.metadata-predicate.v1|drost.sentry.request-predicate.v2"`
+	Language        string              `json:"language" schema:"enum=drost.sentry.metadata-predicate.v1|drost.sentry.request-predicate.v2|drost.sentry.request-predicate.v3"`
 	Methods         []string            `json:"methods,omitempty" schema:"maxItems=8"`
 	Path            *PathMatch          `json:"path,omitempty"`
 	Headers         []CompiledCondition `json:"headers,omitempty" schema:"maxItems=8"`
@@ -773,15 +810,30 @@ func (m *CompiledMatch) hasExtendedFieldOp() bool {
 
 // Validate checks the compiled form the gateway is about to install.
 func (m *CompiledMatch) Validate() error {
+	folded := m.Path != nil && m.Path.ASCIICaseInsensitive
 	switch m.Language {
 	case PolicyLanguageVersion:
 		if m.Source != nil || m.Body != nil || m.hasExtendedFieldOp() {
 			return errors.New("metadata-predicate v1 carries no source, body or substring/regex clause")
 		}
+		if folded {
+			return errors.New("a case-insensitive path is request-predicate v3")
+		}
 	case PolicyLanguageV2:
 		if m.Source == nil && m.Body == nil && !m.hasExtendedFieldOp() {
 			return errors.New("request-predicate v2 is used only with a source, body or substring/regex clause")
 		}
+		if folded {
+			return errors.New("a case-insensitive path is request-predicate v3")
+		}
+	case PolicyLanguageV3:
+		if !folded {
+			return errors.New("request-predicate v3 is used only with a case-insensitive path")
+		}
+	default:
+		return fmt.Errorf("unsupported policy language %q", m.Language)
+	}
+	if m.Language != PolicyLanguageVersion {
 		if m.Source != nil {
 			if err := m.Source.validate(); err != nil {
 				return err
@@ -792,8 +844,6 @@ func (m *CompiledMatch) Validate() error {
 				return err
 			}
 		}
-	default:
-		return fmt.Errorf("unsupported policy language %q", m.Language)
 	}
 	if len(m.Methods) == 0 && m.Path == nil && len(m.Headers) == 0 && len(m.Query) == 0 && m.Source == nil && m.Body == nil {
 		return errors.New("compiled match has no clauses")

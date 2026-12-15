@@ -184,7 +184,7 @@ func MetadataOutcome(m *contract.CompiledMatch, r *Request) Outcome {
 	if m.Path != nil {
 		if !r.Path.Determinate {
 			indeterminate = true
-		} else if !contract.PathMatches(m.Path.Op, m.Path.Value, r.Path.Canonical) {
+		} else if !m.Path.Matches(r.Path.Canonical) {
 			return NoMatch
 		}
 	}
@@ -419,9 +419,33 @@ func (p Protected) Covers(r *Request) bool {
 	return false
 }
 
+// CoversFolded is Covers without regard to the case of ASCII letters in the
+// path. A deny policy whose path is compared that way is for an application
+// that routes /Api and /api alike: what is protected there is protected in
+// every case, and the policy denies none of it.
+func (p Protected) CoversFolded(r *Request) bool {
+	if p.Covers(r) {
+		return true
+	}
+	if !r.Path.Determinate {
+		return false
+	}
+	canonical := contract.ASCIILower(r.Path.Canonical)
+	for _, route := range p.Routes {
+		if contract.PathMatches(route.Op, contract.ASCIILower(route.Value), canonical) {
+			return true
+		}
+	}
+	return false
+}
+
 // SelectorOverlaps reports whether an exact/prefix path selector can match
 // any path of another selector.
 func SelectorOverlaps(a, b contract.PathMatch) bool {
+	if a.ASCIICaseInsensitive || b.ASCIICaseInsensitive {
+		// Where either is compared without regard to case, they overlap if they do so in any case.
+		a.Value, b.Value = contract.ASCIILower(a.Value), contract.ASCIILower(b.Value)
+	}
 	switch {
 	case a.Op == "exact" && b.Op == "exact":
 		return a.Value == b.Value

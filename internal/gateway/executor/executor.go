@@ -410,6 +410,13 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 			if now.Before(ap.notBefore) || !now.Before(ap.localExpiry) {
 				continue
 			}
+			// A policy whose path is compared without regard to case is for an
+			// application that routes that way. The protected scope is carved
+			// out of it in every case, as it is carved out of every policy in
+			// the case it is written in.
+			if p := ap.pol.Match.Path; p != nil && p.ASCIICaseInsensitive && t.protected.CoversFolded(&req) {
+				continue
+			}
 			matched, ind, res := evaluate(ap)
 			if res != nil && !exempted[ap.pol.PolicyID] {
 				// A clause on the parts of an upload longer than the inspected prefix is

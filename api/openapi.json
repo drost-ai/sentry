@@ -2652,7 +2652,8 @@
           "language": {
             "enum": [
               "drost.sentry.metadata-predicate.v1",
-              "drost.sentry.request-predicate.v2"
+              "drost.sentry.request-predicate.v2",
+              "drost.sentry.request-predicate.v3"
             ],
             "type": "string"
           },
@@ -7622,6 +7623,9 @@
       "PathMatch": {
         "additionalProperties": false,
         "properties": {
+          "ascii_case_insensitive": {
+            "type": "boolean"
+          },
           "op": {
             "enum": [
               "exact",

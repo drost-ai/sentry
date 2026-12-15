@@ -83,7 +83,7 @@ var SchemaFormats = []string{
 	FormatActionRequest, FormatAction, FormatImpactPreview, FormatGatewayPolicy,
 	FormatPolicySet, FormatExecutorAck, FormatVerification, FormatCapabilities,
 	PolicyLanguageVersion, CanonicalizationVersion,
-	FormatActionRequestV2, FormatTargetConfigV2, FormatExecutorAckV2, FormatGatewayMembership, PolicyLanguageV2,
+	FormatActionRequestV2, FormatTargetConfigV2, FormatExecutorAckV2, FormatGatewayMembership, PolicyLanguageV2, PolicyLanguageV3,
 	FormatProducerBatch, FormatProducerBatchReceipt,
 	FormatDetectionRuleRequest, FormatDetectionRule, FormatRouteShapeSnapshot,
 }
@@ -151,6 +151,7 @@ var LocalFoundationCapabilities = []CapabilityEntry{
 	{ID: "actions.source_predicate", Area: "actions", Status: StatusImplemented, Note: "Request-predicate v2 source clause (IPv4 /16-/32, up to 8) over resolved client identities, bound to the target's trust rule and revision; needs action.predicate.source. Unresolved requests never match; verified with signed probes that assume a source."},
 	{ID: "actions.body_streaming_termination", Area: "actions", Status: StatusUnavailable, Note: "General streaming inspection is not implemented: a literal or a pattern is searched for in the inspected prefix only, and a JSON or form body is read whole or not at all. The one case decided beyond the prefix is actions.body_part_stream_decision."},
 	{ID: "actions.body_part_stream_decision", Area: "actions", Status: StatusImplemented, Note: "A body clause of conditions on the parts of a multipart body, with no literal or pattern, that the inspected prefix leaves undecided is decided as the gateway forwards the body: a named part is held (up to max_inspect_bytes) until judged, and an enforced deny ends the request before it completes at the upstream. The deciding part is never forwarded; parts before it may have been. Exercised by the repository's gateway tests only."},
+	{ID: "actions.path_case_insensitive", Area: "actions", Status: StatusImplemented, Note: "A path given in a request may be compared without regard to the case of ASCII letters (route.path.ascii_case_insensitive), for an application or a proxy that routes /Api and /api alike. Such a policy is request-predicate v3: a gateway that does not know it rejects the policy. The protected scope is carved out of it in every case."},
 	{ID: "actions.body_content_decoding", Area: "actions", Status: StatusUnavailable, Note: "No content decoder: a non-identity Content-Encoding is indeterminate for payload_bytes.v1."},
 	{ID: "actions.multi_gateway_rollout", Area: "actions", Status: StatusImplemented, Note: "Per-executor rollout under admin-managed gateway membership: applied only when every eligible executor acknowledged, reverted only when every one removed, verified through every member; executor-ack v2 fenced by instance and generation. A local correctness fixture, not control-plane HA."},
 	{ID: "deployment.edge_profiles", Area: "deployment", Status: StatusImplemented, Note: "drostctl local-profile v2: direct-tls, proxy-v2 and l7-append (native; proxies are fixture simulations) and direct-tls in Compose with two client containers at declared addresses; plans show TLS, trust, protocol, inspection, recovery and bypass posture and bind certificate digests; verify checks those properties."},
@@ -216,7 +217,7 @@ func ImplementedActions() []ActionCapability {
 		MinDuration:       MinDurationSecond,
 		MaxDuration:       86400,
 	}
-	common.PredicateLanguages = []string{PolicyLanguageVersion, PolicyLanguageV2}
+	common.PredicateLanguages = []string{PolicyLanguageVersion, PolicyLanguageV2, PolicyLanguageV3}
 	common.ClauseRequires = map[string]string{}
 	if CapabilityStatus("actions.source_predicate") == StatusImplemented {
 		common.MatchFields = append(common.MatchFields, "source")

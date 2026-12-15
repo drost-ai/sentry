@@ -58,7 +58,7 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 			}
 			m.Path = &contract.PathMatch{Op: route.Op, Value: route.Path}
 		case p.Route.Path != nil:
-			m.Path = &contract.PathMatch{Op: p.Route.Path.Op, Value: p.Route.Path.Value}
+			m.Path = &contract.PathMatch{Op: p.Route.Path.Op, Value: p.Route.Path.Value, ASCIICaseInsensitive: p.Route.Path.ASCIICaseInsensitive}
 		default:
 			r, found, err := features.Resolve(tx, cfg.Target, p.Route.PathHandle)
 			if err != nil {
@@ -103,6 +103,10 @@ func Compile(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredica
 	}
 	if extH || extQ {
 		m.Language = contract.PolicyLanguageV2
+	}
+	if m.Path != nil && m.Path.ASCIICaseInsensitive {
+		// Whatever else the predicate holds: a gateway must know this to enforce it.
+		m.Language = contract.PolicyLanguageV3
 	}
 	if err := m.Validate(); err != nil {
 		return m, contract.Errorf(contract.ErrPolicyInvalid, "%s", err.Error())
@@ -236,11 +240,17 @@ func protectedViolations(cfg contract.TargetConfig, m contract.CompiledMatch) (v
 	if m.Path != nil {
 		for _, r := range cfg.ProtectedRoutes {
 			inside := false
+			// A path compared without regard to case targets a protected route in
+			// whatever case the route is written.
+			value, protected := m.Path.Value, r.Path
+			if m.Path.ASCIICaseInsensitive {
+				value, protected = contract.ASCIILower(value), contract.ASCIILower(protected)
+			}
 			switch {
 			case m.Path.Op == "exact":
-				inside = contract.PathMatches(r.Op, r.Path, m.Path.Value)
+				inside = contract.PathMatches(r.Op, protected, value)
 			case r.Op == "prefix":
-				inside = strings.HasPrefix(m.Path.Value, r.Path)
+				inside = strings.HasPrefix(value, protected)
 			}
 			if inside {
 				violations = append(violations, contract.ProtectedViolation{Kind: "route", ID: r.ID})

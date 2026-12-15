@@ -122,6 +122,43 @@ protected scope out of every agent deny policy at evaluation time; previews
 report the carved-out routes. Ambiguous (indeterminate) paths are not treated
 as protected, so denies stay fail-closed for ambiguous input.
 
+## A path in whatever case
+
+A path is compared byte for byte: `/API/items` is not `/api/items`. Most
+applications route that way. Some do not, or stand behind a proxy that does
+not (a rewrite rule, a path matcher, a server on a file system that ignores
+case), and there a policy for a path is got past by writing the path in
+another case, and covering every way of writing it would take a policy for
+each.
+
+A path given in a request (`route.path`, action-request v2) may set
+`ascii_case_insensitive: true`. The path is canonicalized as every path is,
+and then compared without regard to the case of ASCII letters; nothing else
+is folded. An approved route (`route_id`) and a path handle name one path as
+the target's configuration or the evidence has it, and take no such option.
+
+```json
+{"route": {"path": {"op": "prefix", "value": "/api/", "ascii_case_insensitive": true}}}
+```
+
+- Such a policy is compiled to language `drost.sentry.request-predicate.v3`,
+  whatever else it holds. A gateway that does not know the language rejects
+  the policy and the action fails visibly: one that read the path as it reads
+  any other would enforce less than was asked, and say nothing.
+- The protected scope is carved out of it in every case: where `/api/status`
+  is protected, the policy denies neither `/api/status` nor `/API/Status`. A
+  request that explicitly targets a protected route in another case is
+  refused as one that targets it as written.
+- On an application that does tell `/Api` from `/api`, the policy denies
+  requests to paths that differ only in case from the one it names. Where
+  those are other resources, that is a cost: the option is for a target that
+  is known, or was seen, to route without regard to case.
+- Capability `actions.path_case_insensitive`; `sentry-match -features` reports
+  `path_case_insensitive`
+  (`TestAPathIsDeniedInWhateverCaseItIsWritten`,
+  `TestAPathComparedWithoutRegardToCase`,
+  `TestACaseInsensitivePathIsItsOwnLanguage`).
+
 ## Modes, exemptions, renewals and ownership
 
 - `simulate`: the policy is installed and the gateway records `would_deny`,

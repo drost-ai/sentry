@@ -135,6 +135,31 @@ func TestQueryMapIsEncodedAsOneParameter(t *testing.T) {
 	}
 }
 
+// The matcher decides a path as the gateway does, in whatever case, and says that it can.
+func TestAPathComparedWithoutRegardToCase(t *testing.T) {
+	samples := []map[string]any{
+		{"label": "as written", "method": "GET", "path": "/api/items"},
+		{"label": "in capitals", "method": "GET", "path": "/API/Items"},
+		{"label": "another path", "method": "GET", "path": "/apis/items"},
+	}
+	folded := `{"methods":["GET"],"route":{"path":{"op":"prefix","value":"/api/","ascii_case_insensitive":true}}}`
+	rep, code := match(t, folded, samples)
+	if code != 0 || !rep.Valid || !rep.Results[0].Matched || !rep.Results[1].Matched || rep.Results[2].Matched {
+		t.Fatalf("a path compared without regard to case: code %d, %+v", code, rep)
+	}
+	rep, _ = match(t, `{"methods":["GET"],"route":{"path":{"op":"prefix","value":"/api/"}}}`, samples)
+	if !rep.Results[0].Matched || rep.Results[1].Matched {
+		t.Fatalf("without the option the case is part of the path: %+v", rep.Results)
+	}
+	found := false
+	for _, feature := range rep.Features {
+		found = found || feature == "path_case_insensitive"
+	}
+	if !found {
+		t.Fatalf("the matcher does not say that it compares a path without regard to case: %v", rep.Features)
+	}
+}
+
 func TestSampleWithUnknownFieldIsRefused(t *testing.T) {
 	predicate := `{"methods":["GET"]}`
 	rep, code := match(t, predicate, []map[string]any{{"method": "GET", "path": "/", "expect_matched": true}})

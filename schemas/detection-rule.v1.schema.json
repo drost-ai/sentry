@@ -381,6 +381,9 @@
     "PathMatch": {
       "additionalProperties": false,
       "properties": {
+        "ascii_case_insensitive": {
+          "type": "boolean"
+        },
         "op": {
           "enum": [
             "exact",
