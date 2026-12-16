@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/drost-ai/sentry/internal/action"
 	"github.com/drost-ai/sentry/internal/bodymatch"
 	"github.com/drost-ai/sentry/internal/contract"
 	"github.com/drost-ai/sentry/internal/policy"
@@ -84,7 +85,9 @@ func planRestoredControl(tx *store.Tx, cfg contract.TargetConfig, a contract.Act
 // denies there.
 func restoredProbeOutcome(cfg contract.TargetConfig, match *contract.CompiledMatch, candidate probeRequest) policy.Outcome {
 	r := policy.FromHTTP(candidate.method, candidate.uri(), candidate.headers)
-	if _, protected := cfg.ProtectedRouteFor(r.Path.Canonical); protected || slices.Contains(cfg.ProtectedMethods, r.Method) {
+	// As the gateway carves it out: for a path compared without regard to case, in every case.
+	scope := action.ProtectedScope(cfg)
+	if (policy.Protected{Routes: scope.Routes, Methods: scope.Methods}).CarvedOut(match, &r) {
 		return policy.Indeterminate
 	}
 	return predicateOutcome(cfg, match, candidate)

@@ -73,3 +73,30 @@ func TestTheProtectedScopeInEveryCase(t *testing.T) {
 		t.Error("a selector compared without regard to case does not overlap one it matches in another case")
 	}
 }
+
+// One question, asked by the gateway, the preview and the verifier alike.
+func TestWhatTheProtectedScopeTakesOutOfAPolicy(t *testing.T) {
+	p := Protected{Routes: []contract.PathMatch{{Op: "exact", Value: "/api/status"}}, Methods: []string{"OPTIONS"}}
+	as := func(folded bool) *contract.CompiledMatch {
+		return &contract.CompiledMatch{Path: &contract.PathMatch{Op: "prefix", Value: "/api/", ASCIICaseInsensitive: folded}}
+	}
+	for _, c := range []struct {
+		method, uri   string
+		written, fold bool
+	}{
+		{"GET", "/api/status", true, true},
+		{"GET", "/API/Status", false, true},
+		{"GET", "/api/search", false, false},
+		{"OPTIONS", "/API/search", true, true},
+	} {
+		if got := p.CarvedOut(as(false), req(c.method, c.uri)); got != c.written {
+			t.Errorf("%s %s out of a policy compared as written: %v, want %v", c.method, c.uri, got, c.written)
+		}
+		if got := p.CarvedOut(as(true), req(c.method, c.uri)); got != c.fold {
+			t.Errorf("%s %s out of a policy compared without regard to case: %v, want %v", c.method, c.uri, got, c.fold)
+		}
+	}
+	if !p.CarvedOut(nil, req("GET", "/api/status")) || p.CarvedOut(&contract.CompiledMatch{}, req("GET", "/API/Status")) {
+		t.Error("a policy with no path is compared as written")
+	}
+}

@@ -160,7 +160,7 @@ func computeImpact(tx *store.Tx, cfg contract.TargetConfig, in impactInput, now 
 		}
 		if unknownBody {
 			prev.Baseline.BodiesUnknown++
-			if in.actionType == contract.ActionRequestDeny && !protected.Covers(&req) {
+			if in.actionType == contract.ActionRequestDeny && !protected.CarvedOut(&in.match, &req) {
 				matched, indeterminate = true, true
 			}
 		}
@@ -291,13 +291,15 @@ func applies(in impactInput, req *policy.Request, protected policy.Protected) (m
 	if in.actionType == contract.ActionPolicyExemption {
 		// An exemption only matters for traffic its deny would block.
 		denied, _, denyBody := matchDetail(in.exempts, req)
-		if !denied || protected.Covers(req) {
+		if !denied || protected.CarvedOut(in.exempts, req) {
 			return false, false, denyBody
 		}
 		matched, indeterminate, bodyIndeterminate = matchDetail(&in.match, req)
 		return matched, indeterminate, bodyIndeterminate || denyBody
 	}
-	if protected.Covers(req) {
+	// What the gateway carves out of the policy, the preview does not count as
+	// touched by it: for a path compared without regard to case, in every case.
+	if protected.CarvedOut(&in.match, req) {
 		return false, false, false
 	}
 	return matchDetail(&in.match, req)

@@ -414,7 +414,7 @@ func (e *Executor) Decide(r *http.Request, path contract.PathResult, query contr
 			// application that routes that way. The protected scope is carved
 			// out of it in every case, as it is carved out of every policy in
 			// the case it is written in.
-			if p := ap.pol.Match.Path; p != nil && p.ASCIICaseInsensitive && t.protected.CoversFolded(&req) {
+			if t.protected.CarvedOut(&ap.pol.Match, &req) {
 				continue
 			}
 			matched, ind, res := evaluate(ap)

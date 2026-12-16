@@ -1,6 +1,7 @@
 package gateway_test
 
 import (
+	"context"
 	"strings"
 	"testing"
 
@@ -73,5 +74,42 @@ func TestAPathIsDeniedInWhateverCaseItIsWritten(t *testing.T) {
 	}
 	if resp := send(t, e.env, "GET", "/SHOP/cart", "exact-b", "X-Synthetic-Scanner", "1"); resp.Header.Get("Sentry-Origin") == "sentry" || len(e.env.Received("exact-b")) != 1 {
 		t.Errorf("/SHOP/cart is another path to a policy that did not ask otherwise: %s", resp.Status)
+	}
+}
+
+// What a preview says a policy would touch is what the gateway would deny. A
+// request to a protected route written in another case is carved out of a
+// policy that compares paths without regard to case, at the gateway and so
+// in the preview: a sample the operator labelled benign there is not counted
+// against the policy, which would have it refused for a request it never denies.
+func TestAPreviewCountsWhatTheGatewayWouldDenyInWhateverCase(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	marked := map[string][]string{"X-Synthetic-Scanner": {"1"}}
+	cfg := e.targetConfig(t)
+	cfg.Samples = []contract.CanarySample{
+		{ID: "status-in-capitals", Label: "benign", Method: "GET", Path: "/API/Status", Headers: marked},
+		{ID: "status-as-written", Label: "benign", Method: "GET", Path: "/api/status", Headers: marked},
+		{ID: "search-in-capitals", Label: "benign", Method: "GET", Path: "/API/search", Headers: marked},
+	}
+	if err := e.env.AdminClient().Do(context.Background(), "PUT", "/v1/admin/targets/demo-web", cfg, nil); err != nil {
+		t.Fatal(err)
+	}
+	preview := func(folded bool) []string {
+		t.Helper()
+		var out contract.ImpactPreview
+		if code := e.defender(t, "POST", "/v1/actions/preview", contract.PreviewRequest{Type: contract.ActionRequestDeny, Target: "demo-web", Deny: &contract.RequestPredicate{
+			Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "prefix", Value: "/api/", ASCIICaseInsensitive: folded}},
+			Headers: []contract.FieldCondition{{Name: "x-synthetic-scanner", Op: "present"}}}}, &out); code != 200 {
+			t.Fatalf("preview %d", code)
+		}
+		return out.Labeled.BenignMatched
+	}
+	// Compared without regard to case, the policy denies the search in capitals, and neither spelling of the protected route.
+	if got := preview(true); len(got) != 1 || got[0] != "search-in-capitals" {
+		t.Errorf("a policy that ignores case would deny %v of the labelled samples, want [search-in-capitals]", got)
+	}
+	// Compared as written, it reaches none of them: two are in another case, and one is protected.
+	if got := preview(false); len(got) != 0 {
+		t.Errorf("a policy that compares the path as written would deny %v of the labelled samples, want none", got)
 	}
 }

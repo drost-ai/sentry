@@ -439,6 +439,19 @@ func (p Protected) CoversFolded(r *Request) bool {
 	return false
 }
 
+// CarvedOut reports whether the protected scope takes a request out of a
+// deny policy's reach: what Covers says of it, and for a policy whose path is
+// compared without regard to case, what CoversFolded says. The gateway that
+// enforces a policy, the preview that says what it would touch and the
+// verifier that probes it all ask this one question, so that none of them
+// says of a request what another does not.
+func (p Protected) CarvedOut(m *contract.CompiledMatch, r *Request) bool {
+	if m != nil && m.Path != nil && m.Path.ASCIICaseInsensitive {
+		return p.CoversFolded(r)
+	}
+	return p.Covers(r)
+}
+
 // SelectorOverlaps reports whether an exact/prefix path selector can match
 // any path of another selector.
 func SelectorOverlaps(a, b contract.PathMatch) bool {
