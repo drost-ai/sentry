@@ -393,6 +393,10 @@ func build(tx *store.Tx, cfg contract.TargetConfig, p *contract.RequestPredicate
 			if err != nil {
 				return r, err
 			}
+			if !sendableHeaderValue(val) {
+				// Not a failure of the policy: there is no probe to send. The verification stays pending.
+				return r, errNotProbeable{"no generated probe value for the " + c.Name + " header condition is a valid header value"}
+			}
 			r.headers.Add(c.Name, val)
 		}
 		for _, c := range pred.Query {
@@ -819,6 +823,42 @@ func probeBody(cfg contract.TargetConfig, hdrs http.Header, clauses ...*contract
 // example appends a short string matching re where it can; anchors and
 // word boundaries are not satisfied deliberately, so callers check the
 // result with the matcher.
+// probeRune picks, of a character class, a character that can be sent
+// wherever a probe carries a value: a letter or a digit where the class holds
+// one, else another printable ASCII character, else a space, and only then
+// the first of the class. A class written as what it leaves out, such as
+// [^/;,], begins at NUL: a header cannot carry that, and a probe that cannot
+// be sent says nothing of the policy it was made for.
+func probeRune(class []rune) rune {
+	in := func(r rune) bool {
+		for i := 0; i+1 < len(class); i += 2 {
+			if class[i] <= r && r <= class[i+1] {
+				return true
+			}
+		}
+		return false
+	}
+	for _, span := range [][2]rune{{'a', 'z'}, {'A', 'Z'}, {'0', '9'}, {0x21, 0x7e}, {' ', ' '}} {
+		for r := span[0]; r <= span[1]; r++ {
+			if in(r) {
+				return r
+			}
+		}
+	}
+	return class[0]
+}
+
+// sendableHeaderValue reports whether an HTTP client will send v as a header
+// value: no control character but a tab, and no DEL.
+func sendableHeaderValue(v string) bool {
+	for i := 0; i < len(v); i++ {
+		if c := v[i]; c == 0x7f || c < 0x20 && c != '\t' {
+			return false
+		}
+	}
+	return true
+}
+
 func example(re *syntax.Regexp, out *[]byte) {
 	switch re.Op {
 	case syntax.OpLiteral:
@@ -827,7 +867,7 @@ func example(re *syntax.Regexp, out *[]byte) {
 		}
 	case syntax.OpCharClass:
 		if len(re.Rune) > 0 {
-			*out = utf8.AppendRune(*out, re.Rune[0])
+			*out = utf8.AppendRune(*out, probeRune(re.Rune))
 		}
 	case syntax.OpAnyChar, syntax.OpAnyCharNotNL:
 		*out = append(*out, 'x')

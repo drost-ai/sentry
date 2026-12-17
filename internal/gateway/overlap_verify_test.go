@@ -121,3 +121,26 @@ func TestAPolicyIsVerifiedThoughAnotherDeniesTheSameRequests(t *testing.T) {
 		t.Fatalf("the wide policy still denies: %d %v", still.StatusCode, still.Header)
 	}
 }
+
+// A header condition whose pattern is written as what it leaves out is
+// verified like any other: the probe carries a character a client can send.
+func TestAHeaderPatternThatLeavesCharactersOutIsVerified(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	a, code := e.actV2(t, "defender", e.grant, &contract.RequestPredicate{Route: &contract.RouteSelector{RouteID: "search"},
+		Headers: []contract.FieldCondition{{Name: "x-synthetic-scanner", Op: "regex", Value: `(^|,)[[:space:]]*["']?[^/[:space:];,"']+/[^[:space:];,"']*svg`}}}, 600)
+	if code != 201 {
+		t.Fatalf("create action %d", code)
+	}
+	got := e.waitState(t, a.ActionID, contract.StateVerified, contract.StateVerificationFailed)
+	if got.State != contract.StateVerified {
+		t.Fatalf("state %s, verification %+v", got.State, got.Verification)
+	}
+	for _, p := range got.Verification.Probes {
+		if !p.Passed || p.Error != "" {
+			t.Fatalf("probe %+v", p)
+		}
+	}
+	if resp := send(t, e.env, "GET", "/api/search?q=x", "hdr-1", "X-Synthetic-Scanner", "image/svg"); resp.StatusCode != 403 || !strings.Contains(resp.Header.Get("Sentry-Decision"), a.PolicyID) {
+		t.Fatalf("a request the pattern matches: %d %v", resp.StatusCode, resp.Header)
+	}
+}
