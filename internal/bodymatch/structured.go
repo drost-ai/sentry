@@ -546,7 +546,75 @@ func (v jsonVal) isScalar() bool {
 	return v.kind == jsonScalar
 }
 
+// loneSurrogateEscape reports whether a JSON text holds, in a string, a
+// \uXXXX escape that is half of a UTF-16 surrogate pair with no other half:
+// a high surrogate not followed at once by a low one, or a low one alone.
+//
+// RFC 8259 lets such a string through and says its meaning is unpredictable,
+// and it is: this decoder puts U+FFFD in its place, so that a condition on
+// the field judges a harmless character, while another parser hands the
+// application the lone surrogate itself, which is not text and fails
+// wherever it is next encoded. A field cannot be judged that two readers do
+// not read alike (RFC 7493 forbids such strings for that reason).
+func loneSurrogateEscape(w []byte) bool {
+	hex4 := func(i int) (rune, bool) {
+		if i+4 > len(w) {
+			return 0, false
+		}
+		var r rune
+		for _, c := range w[i : i+4] {
+			switch {
+			case c >= '0' && c <= '9':
+				r = r<<4 | rune(c-'0')
+			case c >= 'a' && c <= 'f':
+				r = r<<4 | rune(c-'a'+10)
+			case c >= 'A' && c <= 'F':
+				r = r<<4 | rune(c-'A'+10)
+			default:
+				return 0, false
+			}
+		}
+		return r, true
+	}
+	in := false
+	for i := 0; i < len(w); i++ {
+		switch c := w[i]; {
+		case !in:
+			in = c == '"'
+		case c == '"':
+			in = false
+		case c == '\\' && i+1 < len(w):
+			i++ // the escaped character: never read as the end of the string or the start of another escape
+			if w[i] != 'u' {
+				continue
+			}
+			r, ok := hex4(i + 1)
+			if !ok {
+				continue // not an escape this decoder accepts: it says so
+			}
+			i += 4
+			switch {
+			case r >= 0xDC00 && r <= 0xDFFF:
+				return true // a low surrogate with no high one before it
+			case r >= 0xD800 && r <= 0xDBFF:
+				low, ok := rune(0), false
+				if i+2 < len(w) && w[i+1] == '\\' && w[i+2] == 'u' {
+					low, ok = hex4(i + 3)
+				}
+				if !ok || low < 0xDC00 || low > 0xDFFF {
+					return true // a high surrogate with no low one after it
+				}
+				i += 6
+			}
+		}
+	}
+	return false
+}
+
 func parseJSONStrict(w []byte) (jsonVal, string) {
+	if loneSurrogateEscape(w) {
+		return jsonVal{}, contract.InspectMalformedJSON
+	}
 	dec := json.NewDecoder(bytes.NewReader(w))
 	dec.UseNumber()
 	root, reason := decodeJSONNode(dec, 0)

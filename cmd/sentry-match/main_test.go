@@ -160,6 +160,27 @@ func TestAPathComparedWithoutRegardToCase(t *testing.T) {
 	}
 }
 
+// The matcher leaves a JSON body undecided where it holds half a surrogate pair, as a gateway does, and says that it can.
+func TestAJSONStringWithHalfASurrogatePairIsUndecided(t *testing.T) {
+	samples := []map[string]any{
+		{"label": "conforming", "method": "POST", "path": "/api/confirm", "content_type": "application/json", "body": `{"key":"users/ab12/photo.jpg"}`},
+		{"label": "half a pair", "method": "POST", "path": "/api/confirm", "content_type": "application/json", "body": `{"key":"users/ab12/a\ud800.jpg"}`},
+		{"label": "a whole pair", "method": "POST", "path": "/api/confirm", "content_type": "application/json", "body": `{"key":"users/ab12/\ud83d\ude00.jpg"}`},
+	}
+	deny := `{"methods":["POST"],"body":{"representation":"payload_bytes.v1","max_inspect_bytes":65536,"on_indeterminate":"deny","json":[{"path":"key","op":"not_regex","value":"users/[0-9a-f]{4}/[^/[:cntrl:]]+"}]}}`
+	rep, code := match(t, deny, samples)
+	if code != 0 || !rep.Valid || rep.Results[0].Matched || !rep.Results[1].Matched || rep.Results[1].Outcome != "indeterminate" || rep.Results[2].Matched {
+		t.Fatalf("code %d, %+v", code, rep.Results)
+	}
+	found := false
+	for _, feature := range rep.Features {
+		found = found || feature == "json_lone_surrogate"
+	}
+	if !found {
+		t.Fatalf("the matcher does not say that it leaves such a body undecided: %v", rep.Features)
+	}
+}
+
 func TestSampleWithUnknownFieldIsRefused(t *testing.T) {
 	predicate := `{"methods":["GET"]}`
 	rep, code := match(t, predicate, []map[string]any{{"method": "GET", "path": "/", "expect_matched": true}})

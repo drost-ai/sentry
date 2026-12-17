@@ -504,7 +504,7 @@ The clause is indeterminate, with the reason in the record, and
 |---|---|
 | `over_budget` | the body is longer than `max_inspect_bytes`, nothing in the inspected part matched, and the clause cannot be decided on the rest of it (below); a named part longer than `max_inspect_bytes`; a multipart body of more than 64 parts |
 | `malformed_multipart` | no boundary; the boundary occurring anywhere it is not a delimiter beyond doubt (after a bare LF or CR, in the middle of a line, first in a part's content, followed by anything but CRLF or the closing dashes); a header line that does not end in CRLF; anything but white space after the closing delimiter; a body that ends before it; a part with two `Content-Disposition` headers, an encoded or repeated parameter, a part charset other than UTF-8, a `Content-Transfer-Encoding` |
-| `malformed_json` | not valid JSON, a byte-order mark, anything after the value |
+| `malformed_json` | not valid JSON, a byte-order mark, anything after the value; a string or a key, anywhere in the body, with an escape that is half a UTF-16 surrogate pair (`\ud800` with no `\udc00`-`\udfff` after it): one parser reads U+FFFD there and another hands the application what is not text. `sentry-match -features` reports `json_lone_surrogate` |
 | `duplicate_json_key` | an object gives a key twice, anywhere in the body: parsers disagree on which wins |
 | `json_too_deep`, `json_too_wide` | more than 32 levels; a path that reaches more than 64 values |
 | `malformed_form` | a `;`, an invalid percent-escape, a NUL in a name, more than 256 fields, a charset other than UTF-8 |
