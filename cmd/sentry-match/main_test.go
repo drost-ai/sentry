@@ -181,6 +181,29 @@ func TestAJSONStringWithHalfASurrogatePairIsUndecided(t *testing.T) {
 	}
 }
 
+// A multipart delimiter followed by spaces or tabs before CRLF is read as a delimiter by some parsers
+// and as bytes of the preceding part by others (python-multipart): the matcher leaves it undecided.
+func TestAMultipartDelimiterWithHorizontalWhitespaceIsUndecided(t *testing.T) {
+	clean := "--XBOUND\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nplain note\r\n--XBOUND--\r\n"
+	smuggled := "--XBOUND\r\nContent-Disposition: form-data; name=\"caption\"\r\n\r\nplain note\r\n--XBOUND \r\nContent-Disposition: form-data; name=\"zzz\"\r\n\r\n!forbidden!\r\n--XBOUND--\r\n"
+	samples := []map[string]any{
+		{"label": "clean", "method": "POST", "path": "/api/upload", "content_type": "multipart/form-data; boundary=XBOUND", "body": clean},
+		{"label": "space-padded", "method": "POST", "path": "/api/upload", "content_type": "multipart/form-data; boundary=XBOUND", "body": smuggled},
+	}
+	deny := `{` + uploadRoute + `,"body":{"representation":"payload_bytes.v1","max_inspect_bytes":65536,"on_indeterminate":"deny","multipart":[{"name":"caption","op":"not_regex","value":"[A-Za-z0-9 ]+"}]}}`
+	rep, code := match(t, deny, samples)
+	if code != 0 || !rep.Valid || rep.Results[0].Matched || !rep.Results[1].Matched || rep.Results[1].Outcome != "indeterminate" {
+		t.Fatalf("code %d, %+v", code, rep.Results)
+	}
+	found := false
+	for _, feature := range rep.Features {
+		found = found || feature == "multipart_strict_boundary"
+	}
+	if !found {
+		t.Fatalf("the matcher does not say that it refuses padded multipart delimiters: %v", rep.Features)
+	}
+}
+
 func TestSampleWithUnknownFieldIsRefused(t *testing.T) {
 	predicate := `{"methods":["GET"]}`
 	rep, code := match(t, predicate, []map[string]any{{"method": "GET", "path": "/", "expect_matched": true}})

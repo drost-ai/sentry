@@ -48,11 +48,13 @@ func TestABoundaryThatIsNotADelimiterBeyondDoubtLeavesTheBodyUndecided(t *testin
 		{"an ordinary upload with a conforming note", mpType, filePart("JUNK") + "\r\n" + notePart("Thanks, all good.") + "\r\n" + mpClose, noMatch, ""},
 		{"an ordinary upload with the attack", mpType, filePart("JUNK") + "\r\n" + notePart(attack) + "\r\n" + mpClose, match, ""},
 		{"no CRLF after the closing delimiter", mpType, notePart(attack) + "\r\n--" + mpBoundary + "--", match, ""},
-		// Read the same by every parser: decided, not refused.
-		{"spaces after a delimiter", mpType, filePart("JUNK") + "\r\n--" + mpBoundary + "  \r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n" + attack + "\r\n" + mpClose, match, ""},
 		{"text before the first delimiter", mpType, "preamble\r\n" + notePart(attack) + "\r\n" + mpClose, match, ""},
 		{"a folded header", mpType, "--" + mpBoundary + "\r\nContent-Disposition: form-data;\r\n name=\"note\"\r\n\r\n" + attack + "\r\n" + mpClose, match, ""},
-		// The note is behind a delimiter that only some parsers take for one.
+		// The note is behind a delimiter that only some parsers take for one, or hidden inside the part before one that only some parsers split on.
+		{"spaces after a delimiter", mpType, filePart("JUNK") + "\r\n--" + mpBoundary + "  \r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n" + attack + "\r\n" + mpClose, undecide, malformed},
+		{"a tab after a delimiter", mpType, filePart("JUNK") + "\r\n--" + mpBoundary + "\t\r\nContent-Disposition: form-data; name=\"note\"\r\n\r\n" + attack + "\r\n" + mpClose, undecide, malformed},
+		{"a payload smuggled past a space-padded delimiter into the preceding part", mpType,
+			notePart("fine") + "\r\n--" + mpBoundary + " \r\nContent-Disposition: form-data; name=\"zzz\"\r\n\r\n" + attack + "\r\n" + mpClose, undecide, malformed},
 		{"a note hidden behind a bare-LF delimiter", mpType,
 			filePart("JUNK") + "\n--" + mpBoundary + "\nContent-Disposition: form-data; name=\"note\"\n\n" + attack + "\r\n" + mpClose, undecide, malformed},
 		{"the same after a conforming note", mpType,
@@ -174,6 +176,12 @@ func TestANamedPartOfALargeUploadIsDecidedAsItArrives(t *testing.T) {
 			hidden := append(bytes.TrimSuffix(body, []byte("\r\n"+mpClose)), []byte("\n--"+mpBoundary+"\nContent-Disposition: form-data; name=\"note\"\n\n"+attack+"\r\n"+mpClose)...)
 			if res, _ := streamed(t, m, hidden, limit, piece); res.Outcome != undecide || res.Reason != contract.InspectMalformedMultipart {
 				t.Fatalf("a hidden note beyond the prefix: %+v", res)
+			}
+			// A space-padded delimiter after a conforming note far beyond the prefix: python-multipart keeps what follows inside note.
+			body, _ = upload(size, nil, []string{"fine"})
+			padded := append(bytes.TrimSuffix(body, []byte("\r\n"+mpClose)), []byte("\r\n--"+mpBoundary+" \r\nContent-Disposition: form-data; name=\"zzz\"\r\n\r\n"+attack+"\r\n"+mpClose)...)
+			if res, _ := streamed(t, m, padded, limit, piece); res.Outcome != undecide || res.Reason != contract.InspectMalformedMultipart {
+				t.Fatalf("a space-padded delimiter beyond the prefix: %+v", res)
 			}
 			// A body cut off before its closing delimiter never completes the request.
 			body, _ = upload(size, nil, []string{"fine"})

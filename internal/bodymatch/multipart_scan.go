@@ -36,9 +36,6 @@ const (
 	// maxEpilogueBytes bounds what may follow the closing delimiter, which
 	// may be white space only.
 	maxEpilogueBytes = 64
-	// maxDelimiterPadding bounds the spaces and tabs between a delimiter
-	// and its CRLF.
-	maxDelimiterPadding = 16
 )
 
 type scanState int
@@ -144,27 +141,24 @@ func (s *partScanner) keep(p []byte) {
 
 // delimiterAt says what the boundary found at buf[i] is, and for a
 // delimiter how long it is from there: through the CRLF that ends a part
-// delimiter, through the dashes of the closing one.
+// delimiter, through the dashes of the closing one. Spaces or tabs before
+// the CRLF are refused: RFC 2046 allowed transport padding there, and
+// widely used parsers (such as python-multipart) do not take a padded line
+// for a delimiter, keeping what follows inside the part before it.
 func (s *partScanner) delimiterAt(i int, final bool) (kind, n int) {
 	rest := s.buf[i+len(s.delim):]
-	if len(rest) >= 2 && rest[0] == '-' && rest[1] == '-' {
-		return delimClose, len(s.delim) + 2
-	}
-	j := 0
-	for j < len(rest) && j <= maxDelimiterPadding && (rest[j] == ' ' || rest[j] == '\t') {
-		j++
-	}
 	switch {
-	case j > maxDelimiterPadding:
-		return delimBad, 0
-	case len(rest) >= j+2:
-		if rest[j] == '\r' && rest[j+1] == '\n' {
-			return delimPart, len(s.delim) + j + 2
+	case len(rest) >= 2:
+		if rest[0] == '-' && rest[1] == '-' {
+			return delimClose, len(s.delim) + 2
+		}
+		if rest[0] == '\r' && rest[1] == '\n' {
+			return delimPart, len(s.delim) + 2
 		}
 		return delimBad, 0
 	case final:
 		return delimBad, 0
-	case len(rest) == j+1 && rest[j] != '\r' && !(j == 0 && rest[0] == '-'):
+	case len(rest) == 1 && rest[0] != '\r' && rest[0] != '-':
 		return delimBad, 0
 	}
 	return delimMore, 0
