@@ -144,3 +144,32 @@ func TestAHeaderPatternThatLeavesCharactersOutIsVerified(t *testing.T) {
 		t.Fatalf("a request the pattern matches: %d %v", resp.StatusCode, resp.Header)
 	}
 }
+
+// A canonical route path that holds a space (from %20 on the wire) is verified
+// without the gateway rejecting the probe credential: the verifier signs the
+// exact percent-encoded request-target that net/http writes on the request line.
+func TestARoutePathWithASpaceIsVerified(t *testing.T) {
+	e := enforcementEnv(t, testenv.Options{})
+	a, code := e.actV2(t, "defender", e.grant, &contract.RequestPredicate{
+		Methods: []string{"GET"},
+		Route:   &contract.RouteSelector{Path: &contract.PathMatch{Op: "exact", Value: "/shop/x.svg "}},
+	}, 600)
+	if code != 201 {
+		t.Fatalf("create action %d", code)
+	}
+	got := e.waitState(t, a.ActionID, contract.StateVerified, contract.StateVerificationFailed)
+	if got.State != contract.StateVerified {
+		t.Fatalf("state %s, verification %+v", got.State, got.Verification)
+	}
+	for _, p := range got.Verification.Probes {
+		if !p.Passed || p.Error != "" || p.SentryDecision == "probe_rejected" {
+			t.Fatalf("probe %+v", p)
+		}
+	}
+	if resp := send(t, e.env, "GET", "/shop/x.svg%20", "sp-1"); resp.StatusCode != 403 || !strings.Contains(resp.Header.Get("Sentry-Decision"), a.PolicyID) {
+		t.Fatalf("a request for /shop/x.svg%%20: %d %v", resp.StatusCode, resp.Header)
+	}
+	if resp := send(t, e.env, "GET", "/shop/x.svg", "sp-2"); resp.Header.Get("Sentry-Origin") == "sentry" || len(e.env.Received("sp-2")) != 1 {
+		t.Fatalf("a request without the trailing space must pass: %d %v", resp.StatusCode, resp.Header)
+	}
+}

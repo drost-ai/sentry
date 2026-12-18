@@ -937,11 +937,12 @@ func (v *Verifier) send(ctx context.Context, base string, cfg contract.TargetCon
 		obs.Error = "probe request could not be built"
 		return obs
 	}
+	wireURI := req.URL.RequestURI()
 	req.Header = p.headers.Clone()
 	if p.source != "" {
-		req.Header.Set(probe.Header, probe.SignWithSource(v.key, id, p.expected, p.method, uri, cfg.Target, p.source, time.Now()))
+		req.Header.Set(probe.Header, probe.SignWithSource(v.key, id, p.expected, p.method, wireURI, cfg.Target, p.source, time.Now()))
 	} else {
-		req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, uri, cfg.Target, time.Now()))
+		req.Header.Set(probe.Header, probe.Sign(v.key, id, p.expected, p.method, wireURI, cfg.Target, time.Now()))
 	}
 	resp, err := v.client.Do(req)
 	if err != nil {
@@ -998,10 +999,14 @@ func (p probeRequest) answered(status int, origin, decision string, deniedBy []s
 }
 
 func (p probeRequest) uri() string {
-	if len(p.query) > 0 {
-		return p.path + "?" + p.query.Encode()
+	escaped := p.path
+	if escaped != "*" {
+		escaped = strings.ReplaceAll((&url.URL{Path: p.path}).EscapedPath(), ";", "%3B")
 	}
-	return p.path
+	if len(p.query) > 0 {
+		return escaped + "?" + p.query.Encode()
+	}
+	return escaped
 }
 
 // probeError describes a transport failure without the request URL, which
