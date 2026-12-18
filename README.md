@@ -1,23 +1,35 @@
+<p align="center">
+  <a href="https://drost.ai/loop"><img src="docs/assets/drost-sentry-banner.png" alt="Drost Sentry: agents ask, Sentry decides. Preview, simulate, enforce, probe, expire. No model in the request path." width="100%"></a>
+</p>
+
+<p align="center">
+  <a href="https://drost.ai/loop"><b>Website</b></a> &nbsp;·&nbsp;
+  <a href="https://drost.ai/docs/sentry/overview"><b>Documentation</b></a> &nbsp;·&nbsp;
+  <a href="docs/local-deployment.md"><b>Run it locally</b></a> &nbsp;·&nbsp;
+  <a href="docs/api-reference.md"><b>API reference</b></a> &nbsp;·&nbsp;
+  <a href="https://github.com/drost-ai/loop"><b>Drost Loop</b></a>
+</p>
+
+<p align="center">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-00c6cd?style=flat-square&labelColor=0d1013" alt="License: Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/go-1.27-00c6cd?style=flat-square&labelColor=0d1013" alt="Go 1.27">
+  <img src="https://img.shields.io/badge/linux-amd64%20%7C%20arm64-00c6cd?style=flat-square&labelColor=0d1013" alt="Linux amd64 and arm64">
+  <img src="https://img.shields.io/badge/API-OpenAPI%203.1%20%2B%20MCP-00c6cd?style=flat-square&labelColor=0d1013" alt="OpenAPI 3.1 and MCP">
+</p>
+
 # Drost Sentry
 
-### The gateway that lets AI agents defend your application, under limits they cannot argue with.
+**The gateway that lets AI agents defend your application, under limits they cannot argue with.**
 
 Drost Sentry sits inline in front of your web application. Agents ask it for virtual patches and detection rules. Sentry decides whether they may have them, enforces them in memory on every request, checks with its own probes that they took effect, and lets every one of them expire.
 
-No model, and no model credential, is ever in the request path.
+- **Agents ask. Sentry decides.** Every action runs under a grant you set, and an agent cannot widen its own.
+- **Verified by Sentry, not by the agent.** Signed probes go through the real listener after every change.
+- **No model, and no model credential, is ever in the request path.**
 
-![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue) ![Go 1.27](https://img.shields.io/badge/go-1.27-blue) ![Linux amd64 | arm64](https://img.shields.io/badge/linux-amd64%20%7C%20arm64-lightgrey)
-
-```mermaid
-flowchart LR
-    C["Client"] --> G["<b>sentry-gateway</b><br/>decides in memory"]
-    G -- "forwards" --> A["Your application"]
-    G -. "403 from Sentry" .-> C
-    AG["Agents<br/>Drost Loop, yours, third-party"] -- "preview, request, revoke" --> P["<b>sentry-platform</b><br/>grants, limits, ledger"]
-    P -- "policy sets" --> G
-    P -- "signed probes" --> G
-    O["Operator"] -- "grants, protected scope, restore" --> P
-```
+<p align="center">
+  <img src="docs/assets/drost-sentry-figure.png" alt="Who decides what: the operator sets the limits, agents ask the platform, the platform decides and sends policy sets and signed probes to the gateway, and the gateway enforces in memory on every request: an attack gets a 403 from Sentry and everything else is forwarded to your application." width="100%">
+</p>
 
 ---
 
@@ -121,7 +133,34 @@ Go 1.27. Linux (`amd64`, `arm64`); macOS for development.
 
 ---
 
+## Part of Drost
+
+Sentry is one of three parts that close a loop: find the flaw, shield it, attack it again.
+
+<table>
+  <tr>
+    <td width="33%" valign="top">
+      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/drost-adversarial-logo-dark.svg"><img src="docs/assets/drost-adversarial-logo-light.svg" alt="Drost Adversarial" height="30"></picture><br><br>
+      <b>The attacker.</b> Drost's red team: finds and proves flaws, and attacks every patch.
+    </td>
+    <td width="33%" valign="top">
+      <a href="https://github.com/drost-ai/loop"><picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/drost-loop-logo-dark.svg"><img src="docs/assets/drost-loop-logo-light.svg" alt="Drost Loop" height="30"></picture></a><br><br>
+      <b>The engineering team.</b> <a href="https://github.com/drost-ai/loop">Drost Loop</a> turns each proof into a patch, and has it attacked again.
+    </td>
+    <td width="33%" valign="top">
+      <picture><source media="(prefers-color-scheme: dark)" srcset="docs/assets/drost-sentry-logo-dark.svg"><img src="docs/assets/drost-sentry-logo-light.svg" alt="Drost Sentry" height="30"></picture><br><br>
+      <b>The gateway.</b> This repository: enforces what agents ask for, under limits they cannot change.
+    </td>
+  </tr>
+</table>
+
+Sentry does not need the other two. Any agent can use it through the same public interfaces. The whole system is at [drost.ai](https://drost.ai).
+
+---
+
 ## Documentation
+
+The documentation is published at **[drost.ai/docs](https://drost.ai/docs)**, from the files of this repository:
 
 - **Shield mode and Drost Loop:** [Shield Mode and Drost Loop integration](docs/shield-mode-and-loop.md), [actions](docs/actions.md), [detection](docs/detection.md), [gateway policies](docs/gateway-policies.md), [identity and grants](docs/identity-and-grants.md).
 - **Installation and operations:** [Installing Drost Sentry](docs/customer-installation.md), [customer profile reference](docs/customer-profile-reference.md), [integration adapters](docs/adapters.md), [customer edge and restoration](docs/e04-edge-and-restoration.md), [recovery](docs/recovery.md).
